@@ -1,17 +1,17 @@
 # Fermion
 
-Модифицированный клиент Telegram для iOS (форк [Telegram-iOS](https://github.com/TelegramMessenger/Telegram-iOS)).
+Modified Telegram client for iOS, forked from [Telegram-iOS](https://github.com/TelegramMessenger/Telegram-iOS).
 
-Статус: ранняя стадия, список фич пока не зафиксирован.
+Early stage. Feature set is not finalized yet.
 
-## Идентификаторы
+## Identifiers
 
 - Bundle ID: `xyz.xevfy.fermion`
 - Upstream: `TelegramMessenger/Telegram-iOS` (13.0.1)
 
-## Сборка
+## Build
 
-Проект собирается через Bazel и `build-system/Make/Make.py`.
+Built with Bazel via `build-system/Make/Make.py`.
 
 ```bash
 python3 build-system/Make/Make.py \
@@ -23,8 +23,8 @@ python3 build-system/Make/Make.py \
   --xcodeManagedCodesigning
 ```
 
-Требования берутся из `versions.json`. Первый холодный билд долгий, дальше спасает `--cacheDir`.
+Tool versions are pinned in `versions.json`. The first cold build takes a while; keep `--cacheDir` between builds.
 
-## Лицензия
+## License
 
-GPLv2 (унаследована от upstream Telegram-iOS).
+GPLv2 (inherited from upstream Telegram-iOS).
