@@ -17,12 +17,29 @@ private final class AccountPresenceManagerImpl {
     private var onlineTimer: SignalKitTimer?
     
     private var wasOnline: Bool = false
+    private var sendCooldown: SignalKitTimer?
+    private var pendingOffline = false
+    private var autoOfflineDisposable: Disposable?
     
     init(queue: Queue, shouldKeepOnlinePresence: Signal<Bool, NoError>, network: Network) {
         self.queue = queue
         self.network = network
         
-        self.shouldKeepOnlinePresenceDisposable = (shouldKeepOnlinePresence
+        self.autoOfflineDisposable = (FermionSettings.shared.changes
+        |> map { FermionSettings.shared.autoOfflineAfterSend }
+        |> distinctUntilChanged
+        |> deliverOn(self.queue)).start(next: { [weak self] enabled in
+            if !enabled {
+                self?.pendingOffline = false
+                self?.sendCooldown?.invalidate()
+                self?.sendCooldown = nil
+            }
+        })
+        let suppressOnline = FermionSettings.shared.changes
+        |> map { FermionSettings.shared.suppressOnline }
+        |> distinctUntilChanged
+        self.shouldKeepOnlinePresenceDisposable = (combineLatest(shouldKeepOnlinePresence, suppressOnline)
+        |> map { online, suppressed in online && !suppressed }
         |> distinctUntilChanged
         |> deliverOn(self.queue)).start(next: { [weak self] value in
             guard let `self` = self else {
@@ -38,13 +55,38 @@ private final class AccountPresenceManagerImpl {
     deinit {
         assert(self.queue.isCurrent())
         self.shouldKeepOnlinePresenceDisposable?.dispose()
+        self.autoOfflineDisposable?.dispose()
+        self.sendCooldown?.invalidate()
         self.currentRequestDisposable.dispose()
         self.onlineTimer?.invalidate()
     }
     
+    // Send immediately, then coalesce any burst into one trailing update.
+    func didSendMessage() {
+        guard FermionSettings.shared.autoOfflineAfterSend else { return }
+        guard self.sendCooldown == nil else {
+            self.pendingOffline = true
+            return
+        }
+        self.updatePresence(false)
+        let timer = SignalKitTimer(timeout: 1.0, repeat: false, completion: { [weak self] in
+            guard let self else { return }
+            self.sendCooldown = nil
+            if self.pendingOffline {
+                self.pendingOffline = false
+                self.didSendMessage()
+            }
+        }, queue: self.queue)
+        self.sendCooldown = timer
+        timer.start()
+    }
+
     private func updatePresence(_ isOnline: Bool) {
         let request: Signal<Api.Bool, MTRpcError>
         if isOnline {
+            guard !FermionSettings.shared.suppressOnline else {
+                return
+            }
             let timer = SignalKitTimer(timeout: 30.0, repeat: false, completion: { [weak self] in
                 guard let strongSelf = self else {
                     return
@@ -84,6 +126,10 @@ final class AccountPresenceManager {
         })
     }
     
+    func didSendMessage() {
+        self.impl.with { $0.didSendMessage() }
+    }
+
     func isPerformingUpdate() -> Signal<Bool, NoError> {
         return Signal { subscriber in
             let disposable = MetaDisposable()

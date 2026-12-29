@@ -22,6 +22,7 @@ DerivedData
 .DS_Store
 *.dSYM
 *.dSYM.zip
+*.DSYMs.zip
 *.ipa
 */xcuserdata/*
 buck-out/*
@@ -79,3 +80,17 @@ xcode-files
 **/node_modules/
 tools/sim-watcher/dist/
 .mcp.json
+
+# Fermion local build and signing files
+/.bazel-cache/
+/outputs/
+/build-system/appstore-configuration.json
+/build-system/appcenter-configuration.json
+/build-system/fake-codesigning/
+/build-system/example-configuration/
+*.p8
+*.p12
+*.mobileprovision
+.env
+.env.local
+/FERMION_TODO.md

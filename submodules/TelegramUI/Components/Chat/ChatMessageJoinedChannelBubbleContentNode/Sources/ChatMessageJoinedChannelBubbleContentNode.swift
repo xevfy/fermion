@@ -135,7 +135,7 @@ public class ChatMessageJoinedChannelBubbleContentNode: ChatMessageBubbleContent
     }
     
     @objc private func pressed() {
-        guard let item = self.item else {
+        guard let item = self.item, !FermionSettings.shared.hideSimilarChannels else {
             return
         }
         if let recommendedChannels = item.associatedData.recommendedChannels {
@@ -200,7 +200,9 @@ public class ChatMessageJoinedChannelBubbleContentNode: ChatMessageBubbleContent
                 }
                 
                 let isExpanded: Bool
-                if let recommendedChannels = item.associatedData.recommendedChannels, !recommendedChannels.channels.isEmpty && !recommendedChannels.isHidden {
+                if FermionSettings.shared.hideSimilarChannels {
+                    isExpanded = false
+                } else if let recommendedChannels = item.associatedData.recommendedChannels, !recommendedChannels.channels.isEmpty && !recommendedChannels.isHidden {
                     isExpanded = true
                 } else {
                     isExpanded = false

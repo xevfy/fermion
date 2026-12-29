@@ -882,9 +882,15 @@ public final class ChatListContainerNode: ASDisplayNode, ASGestureRecognizerDele
                 }
             }
             if !availableFilters.contains(where: { $0.id == self.selectedId }) {
-                self.switchToFilter(id: .all, completion: {
+                let targetId = availableFilters.first?.id ?? .all
+                self.availableFilters = availableFilters
+                if targetId == self.selectedId {
                     apply()
-                })
+                } else {
+                    self.switchToFilter(id: targetId, animated: false, completion: {
+                        apply()
+                    })
+                }
             } else {
                 apply()
             }
@@ -1218,6 +1224,14 @@ final class ChatListControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
     
     let debugListView = ListViewImpl()
     
+    deinit {
+        if let fermionLolzObserver {
+            NotificationCenter.default.removeObserver(fermionLolzObserver)
+        }
+    }
+
+    private var fermionLolzObserver: NSObjectProtocol?
+
     init(context: AccountContext, location: ChatListControllerLocation, previewing: Bool, controlsHistoryPreload: Bool, presentationData: PresentationData, animationCache: AnimationCache, animationRenderer: MultiAnimationRenderer, controller: ChatListControllerImpl) {
         self.context = context
         self.location = location
@@ -1242,6 +1256,12 @@ final class ChatListControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
         self.controller = controller
         
         super.init()
+
+        self.fermionLolzObserver = NotificationCenter.default.addObserver(
+            forName: FermionLolzChats.statusChanged, object: nil, queue: .main
+        ) { [weak controller] _ in
+            controller?.requestLayout(transition: .immediate)
+        }
         
         self.setViewBlock({
             return UITracingLayerView()
@@ -1546,7 +1566,8 @@ final class ChatListControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
         var navigationHeaderPanels: AnyComponent<Empty>?
         if self.controller?.tabContainerData != nil || !panels.isEmpty {
             var tabs: AnyComponent<Empty>?
-            if let tabContainerData = self.controller?.tabContainerData, tabContainerData.0.count > 1 {
+            let showLolz = self.controller?.location == .chatList(groupId: .root) && FermionLolzChats.isEnabled
+            if let tabContainerData = self.controller?.tabContainerData, tabContainerData.0.count > 1 || showLolz {
                 let folderFilterIndex: (ChatListFilterTabEntryId, [ChatListFilterTabEntry]) -> Int? = { id, entries in
                     var index = 0
                     for entry in entries {
@@ -1576,6 +1597,23 @@ final class ChatListControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
                 
                 let isEditing = self.isReorderingFilters || (self.mainContainerNode.currentItemNode.currentState.editing && !self.didBeginSelectingChatsWhileEditing)
                 
+                var lolzTabs: [HorizontalTabsComponent.Tab] = []
+                if showLolz && !isEditing {
+                    lolzTabs.append(HorizontalTabsComponent.Tab(
+                        id: AnyHashable("fermion.lolz"),
+                        content: .title(.init(text: "Lolz", entities: [], enableAnimations: false)),
+                        badge: nil,
+                        action: { [weak self] in
+                            guard let self else { return }
+                            let russian = self.presentationData.strings.baseLanguageCode == "ru"
+                            DispatchQueue.main.async { [weak self] in
+                                self?.context.sharedContext.mainWindow?.presentNative(FermionLolzChats.open(russian: russian))
+                            }
+                        },
+                        contextAction: nil,
+                        deleteAction: nil
+                    ))
+                }
                 tabs = AnyComponent(HorizontalTabsComponent(
                     context: self.context,
                     theme: self.presentationData.theme,
@@ -1599,7 +1637,7 @@ final class ChatListControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
                                 )
                             }
                         }
-                        
+
                         return HorizontalTabsComponent.Tab(
                             id: id,
                             content: .title(title),
@@ -1608,18 +1646,18 @@ final class ChatListControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
                                 guard let self, let tabContainerData = self.controller?.tabContainerData else {
                                     return
                                 }
-                                
+
                                 let isPremium = self.context.isPremium
-                                
+
                                 let mappedId: ChatListFilterTabEntryId = entry.id
-                                
+
                                 var isDisabled = false
                                 if let filtersLimit = tabContainerData.2 {
                                     if let folderIndex = folderFilterIndex(mappedId, tabContainerData.0) {
                                         isDisabled = !isPremium && folderIndex >= filtersLimit
                                     }
                                 }
-                                
+
                                 if isDisabled {
                                     let filtersCount = tabContainerData.0.count(where: { item in
                                         if case .all = item {
@@ -1647,9 +1685,9 @@ final class ChatListControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
                                 guard let self, let tabContainerData = self.controller?.tabContainerData else {
                                     return
                                 }
-                                
+
                                 let isPremium = self.context.isPremium
-                                
+
                                 let mappedId: Int32?
                                 switch entry {
                                 case .all:
@@ -1657,14 +1695,14 @@ final class ChatListControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
                                 case let .filter(idValue, _, _):
                                     mappedId = idValue
                                 }
-                                
+
                                 var isDisabled = false
                                 if let filtersLimit = tabContainerData.2 {
                                     if let folderIndex = folderFilterIndex(entry.id, tabContainerData.0) {
                                         isDisabled = !isPremium && folderIndex >= filtersLimit
                                     }
                                 }
-                                
+
                                 self.controller?.tabContextGesture(id: mappedId, sourceNode: nil, sourceView: sourceView, gesture: gesture, keepInPlace: false, isDisabled: isDisabled)
                             },
                             deleteAction: (!isEditing || isMainTab) ? nil : { [weak self] in
@@ -1676,7 +1714,7 @@ final class ChatListControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
                                 }
                             }
                         )
-                    },
+                    } + lolzTabs,
                     selectedTab: selectedTab,
                     isEditing: isEditing,
                     liftWhileSwitching: layout.deviceMetrics.type != .tablet

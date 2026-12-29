@@ -17,6 +17,7 @@ import AppBundle
 import AnimationUI
 import ContextUI
 import SaveToCameraRoll
+import LegacyMediaPickerUI
 import UndoUI
 import TelegramUIPreferences
 import OpenInExternalAppUI
@@ -965,6 +966,10 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
     
     private var playerStatusValue: MediaPlayerStatus?
     private let statusDisposable = MetaDisposable()
+    private var subtitleTrack: FermionVideoSubtitles?
+    private var subtitleTimer: SwiftSignalKit.Timer?
+    private var subtitleLabel: UILabel?
+    private var subtitleRequest = 0
     
     private let moreButtonStateDisposable = MetaDisposable()
     private let mediaPlaybackStateDisposable = MetaDisposable()
@@ -1198,6 +1203,7 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
     
     deinit {
         self.statusDisposable.dispose()
+        self.subtitleTimer?.invalidate()
         self.moreButtonStateDisposable.dispose()
         self.mediaPlaybackStateDisposable.dispose()
         self.scrubbingFrameDisposable?.dispose()
@@ -1254,6 +1260,7 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
         }
         let hadLayout = self.validLayout != nil
         self.validLayout = (layout, navigationBarHeight)
+        self.updateSubtitle()
         
         if !hadLayout {
             self.zoomableContent = zoomableContent
@@ -1374,6 +1381,11 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
     }
 
     func setupItem(_ item: UniversalVideoGalleryItem) {
+        if self.item?.id != item.id {
+            self.subtitleRequest += 1
+            self.subtitleTrack = nil
+            self.updateSubtitlePlayback()
+        }
         if self.item?.content.id != item.content.id {            
             var chapters = parseMediaPlayerChapters(item.caption)
             if chapters.isEmpty, let description = item.description {
@@ -1516,7 +1528,9 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
                 videoNode.removeFromSupernode()
             }
             
-            if isAnimated || disablePlayerControls {
+            let showGifControls = isAnimated && !item.isSecret && !item.hideControls && !disablePlayerControls
+                && FermionSettings.shared.value(.extendedPlaybackControls)
+            if (isAnimated && !showGifControls) || disablePlayerControls {
                 self.footerContentNode.scrubberView = nil
             }
             
@@ -1728,6 +1742,7 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
             |> deliverOnMainQueue).start(next: { [weak self] value, fetchStatus in
                 if let strongSelf = self {
                     strongSelf.playerStatusValue = value
+                    strongSelf.updateSubtitlePlayback()
                     
                     var initialBuffering = false
                     var isPlaying = false
@@ -1780,13 +1795,13 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
                                 }
                                 if let content = item.content as? NativeVideoContent, !isStreaming {
                                     initialBuffering = false
-                                    if !content.enableSound {
+                                    if !content.enableSound && !showGifControls {
                                         isPaused = false
                                     }
                                 }
                             default:
                                 if let content = item.content as? NativeVideoContent, !content.streamVideo.enabled {
-                                    if !content.enableSound {
+                                    if !content.enableSound && !showGifControls {
                                         isPaused = false
                                     }
                                 } else if strongSelf.actionAtEnd == .stop {
@@ -1854,7 +1869,7 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
                     }
                     
                     let footerContent: ChatItemGalleryFooterContent
-                    if isAnimated || disablePlayerControls {
+                    if (isAnimated && !showGifControls) || disablePlayerControls {
                         footerContent = .info
                     } else if isPaused && !strongSelf.ignorePauseStatus && strongSelf.isCentral == true {
                         if hasStarted || strongSelf.didPause {
@@ -1973,7 +1988,7 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
                     hasMoreButton = true
                 }
                 
-                if !isAnimated && !disablePlayerControls {
+                if (!isAnimated || showGifControls) && !disablePlayerControls {
                     hasSettingsButton = true
                 }
                 
@@ -2235,6 +2250,7 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
         
         if self.isCentral != isCentral {
             self.isCentral = isCentral
+            self.updateSubtitlePlayback()
             
             if let videoNode = self.videoNode {
                 if isCentral {
@@ -2294,6 +2310,7 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
         if self._isVisible != isVisible {
             let hadPreviousValue = self._isVisible != nil
             self._isVisible = isVisible
+            self.updateSubtitlePlayback()
             
             if let item = self.item, let videoNode = self.videoNode {
                 if hadPreviousValue {
@@ -3529,6 +3546,118 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
     }
 
 
+    private func downloadVideoToPhotos(_ reference: FileMediaReference, peerId: EnginePeer.Id) {
+        guard let controller = self.galleryController() else {
+            return
+        }
+        let stringSaving = self.presentationData.strings.Story_TooltipSaving
+        let stringSaved = self.presentationData.strings.Story_TooltipSaved
+        let saveScreen = SaveProgressScreen(context: self.context, content: .progress(stringSaving, 0.0))
+        controller.present(saveScreen, in: .current)
+        var saved = false
+        let disposable = (SaveToCameraRoll.saveToCameraRoll(context: self.context, userLocation: .peer(peerId), mediaReference: reference.abstract)
+        |> deliverOnMainQueue).start(next: { [weak saveScreen] progress in
+            if progress == 1.0 {
+                saved = true
+                saveScreen?.content = .completion(stringSaved)
+                Queue.mainQueue().after(3.0, { [weak saveScreen] in
+                    saveScreen?.dismiss()
+                })
+            } else {
+                saveScreen?.content = .progress(stringSaving, progress)
+            }
+        }, completed: { [weak saveScreen] in
+            if !saved {
+                saveScreen?.dismiss()
+            }
+        })
+        saveScreen.cancelled = {
+            disposable.dispose()
+        }
+    }
+
+    private func importSubtitles() {
+        guard let controller = self.galleryController(), let item = self.item else { return }
+        let itemId = item.id
+        self.subtitleRequest += 1
+        let request = self.subtitleRequest
+        let picker = legacyICloudFilePicker(theme: self.presentationData.theme, completion: { [weak self] urls in
+            guard let url = urls.first else { return }
+            Queue.concurrentDefaultQueue().async { [weak self] in
+                let track = FermionVideoSubtitles(contentsOf: url)
+                Queue.mainQueue().async { [weak self] in
+                    guard let self, self.item?.id == itemId, self.subtitleRequest == request else { return }
+                    guard let track else {
+                        let ru = self.presentationData.strings.baseLanguageCode == "ru"
+                        self.galleryController()?.present(textAlertController(context: self.context, title: nil,
+                            text: ru ? "Выберите читаемый файл SRT или VTT размером до 2 МБ." : "Choose a readable SRT or VTT file up to 2 MB.",
+                            actions: [TextAlertAction(type: .defaultAction, title: self.presentationData.strings.Common_OK, action: {})]), in: .window(.root))
+                        return
+                    }
+                    self.subtitleTrack = track
+                    self.updateSubtitlePlayback()
+                }
+            }
+        })
+        controller.present(picker, in: .window(.root))
+    }
+
+    private func updateSubtitlePlayback() {
+        self.updateSubtitle()
+        let shouldTick = self.subtitleTrack != nil && self.isCentral == true && self._isVisible != false
+            && self.playerStatusValue?.status == .playing
+        if shouldTick, self.subtitleTimer == nil {
+            self.subtitleTimer = SwiftSignalKit.Timer(timeout: 0.1, repeat: true, completion: { [weak self] in
+                self?.updateSubtitle()
+            }, queue: .mainQueue())
+            self.subtitleTimer?.start()
+        } else if !shouldTick {
+            self.subtitleTimer?.invalidate()
+            self.subtitleTimer = nil
+        }
+    }
+
+    private func updateSubtitle() {
+        guard let track = self.subtitleTrack, let status = self.playerStatusValue, let layout = self.validLayout?.layout,
+              self.isCentral == true, self._isVisible != false else {
+            self.subtitleLabel?.isHidden = true
+            return
+        }
+        var timestamp = status.timestamp
+        if status.status == .playing, status.generationTimestamp > 0 {
+            timestamp += max(0, CACurrentMediaTime() - status.generationTimestamp) * status.baseRate
+        }
+        guard let text = track.text(at: timestamp) else {
+            self.subtitleLabel?.isHidden = true
+            return
+        }
+        let label: UILabel
+        if let current = self.subtitleLabel {
+            label = current
+        } else {
+            label = UILabel()
+            label.textColor = .white
+            label.font = UIFont.preferredFont(forTextStyle: .callout)
+            label.backgroundColor = UIColor.black.withAlphaComponent(0.82)
+            label.textAlignment = .center
+            label.numberOfLines = 4
+            label.layer.cornerRadius = 6
+            label.clipsToBounds = true
+            label.isUserInteractionEnabled = false
+            self.view.addSubview(label)
+            self.subtitleLabel = label
+        }
+        if label.text != text { label.text = text }
+        label.isHidden = false
+        let maximumWidth = max(1, layout.size.width - layout.safeInsets.left - layout.safeInsets.right - 32)
+        let size = label.sizeThatFits(CGSize(width: maximumWidth - min(16, maximumWidth - 1), height: .greatestFiniteMagnitude))
+        let width = min(maximumWidth, ceil(size.width) + 16)
+        let height = ceil(size.height) + 8
+        let bottom = layout.safeInsets.bottom + (self.areControlsVisible ? 112 : 24)
+        label.frame = CGRect(x: floor((layout.size.width - width + layout.safeInsets.left - layout.safeInsets.right) / 2),
+                             y: max(0, layout.size.height - bottom - height), width: width, height: height)
+    }
+
     private func contextMenuMainItems(isSettings: Bool, dismiss: @escaping () -> Void) -> Signal<(items: [ContextMenuItem], topItems: [ContextMenuItem]), NoError> {
         guard let videoNode = self.videoNode, let item = self.item else {
             return .single(([], []))
@@ -3683,8 +3812,26 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
                         }
                     }
                 }
+                if !item.isSecret, !item.hideControls, item.context.sharedContext.applicationBindings.isMainApp,
+                   let (message, _, _) = strongSelf.contentInfo(), message.id.peerId.namespace != Namespaces.Peer.SecretChat,
+                   !message.isSelfExpiring, message.paidContent == nil,
+                   item.content is NativeVideoContent || item.content is HLSVideoContent {
+                    let ru = strongSelf.presentationData.strings.baseLanguageCode == "ru"
+                    items.append(.action(ContextMenuActionItem(text: ru ? "Добавить субтитры из Файлов" : "Add subtitles from Files", icon: { _ in nil }, action: { c, _ in
+                        c?.dismiss(result: .default, completion: { [weak self] in self?.importSubtitles() })
+                    })))
+                    if strongSelf.subtitleTrack != nil {
+                        items.append(.action(ContextMenuActionItem(text: ru ? "Убрать субтитры" : "Remove subtitles", icon: { _ in nil }, action: { [weak self] _, finish in
+                            self?.subtitleRequest += 1
+                            self?.subtitleTrack = nil
+                            self?.updateSubtitlePlayback()
+                            finish(.default)
+                        })))
+                    }
+                }
             } else {
-                if let (message, maybeFile, _) = strongSelf.contentInfo(), let file = maybeFile, !message.isCopyProtected() && !item.peerIsCopyProtected && message.paidContent == nil {
+                if let (message, maybeFile, _) = strongSelf.contentInfo(), let file = maybeFile,
+                   canSaveMediaFromGallery(message: message, peerIsCopyProtected: item.peerIsCopyProtected) {
                     items.append(.action(ContextMenuActionItem(text: strongSelf.presentationData.strings.Gallery_MenuSaveToGallery, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Download"), color: theme.actionSheet.primaryTextColor) }, action: { c, _ in
                         guard let self else {
                             c?.dismiss(result: .default, completion: nil)
@@ -3750,41 +3897,7 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
                                     }, action: { [weak self] c, _ in
                                         c?.dismiss(result: .default, completion: nil)
                                         
-                                        guard let self else {
-                                            return
-                                        }
-                                        guard let controller = self.galleryController() else {
-                                            return
-                                        }
-                                        
-                                        let saveScreen = SaveProgressScreen(context: self.context, content: .progress(self.presentationData.strings.Story_TooltipSaving, 0.0))
-                                        controller.present(saveScreen, in: .current)
-                                        
-                                        let stringSaving = self.presentationData.strings.Story_TooltipSaving
-                                        let stringSaved = self.presentationData.strings.Story_TooltipSaved
-                                        
-                                        let saveFileReference: AnyMediaReference = qualityFile.abstract
-                                        let saveSignal = SaveToCameraRoll.saveToCameraRoll(context: self.context, userLocation: .peer(message.id.peerId), mediaReference: saveFileReference)
-                                        
-                                        let disposable = (saveSignal
-                                        |> deliverOnMainQueue).start(next: { [weak saveScreen] progress in
-                                            guard let saveScreen else {
-                                                return
-                                            }
-                                            saveScreen.content = .progress(stringSaving, progress)
-                                        }, completed: { [weak saveScreen] in
-                                            guard let saveScreen else {
-                                                return
-                                            }
-                                            saveScreen.content = .completion(stringSaved)
-                                            Queue.mainQueue().after(3.0, { [weak saveScreen] in
-                                                saveScreen?.dismiss()
-                                            })
-                                        })
-                                        
-                                        saveScreen.cancelled = {
-                                            disposable.dispose()
-                                        }
+                                        self?.downloadVideoToPhotos(qualityFile, peerId: message.id.peerId)
                                     })))
                                 }
                                 
@@ -3807,11 +3920,13 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
                             })
                         } else {
                             c?.dismiss(result: .default, completion: nil)
-                            
+                            let reference = FileMediaReference.message(message: MessageReference(message), media: file)
                             switch self.fetchStatus {
                             case .Local:
-                                let _ = (SaveToCameraRoll.saveToCameraRoll(context: self.context, userLocation: .peer(message.id.peerId), mediaReference: .message(message: MessageReference(message), media: file))
-                                |> deliverOnMainQueue).start(completed: { [weak self] in
+                                let _ = (SaveToCameraRoll.saveToCameraRoll(context: self.context, userLocation: .peer(message.id.peerId), mediaReference: reference.abstract)
+                                |> filter { $0 == 1.0 }
+                                |> take(1)
+                                |> deliverOnMainQueue).startStandalone(next: { [weak self] _ in
                                     guard let self else {
                                         return
                                     }
@@ -3821,11 +3936,7 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
                                     controller.present(UndoOverlayController(presentationData: self.presentationData, content: .mediaSaved(text: self.presentationData.strings.Gallery_VideoSaved), elevatedLayout: false, animateInAsReplacement: false, action: { _ in return false }), in: .window(.root))
                                 })
                             default:
-                                guard let controller = self.galleryController() else {
-                                    return
-                                }
-                                controller.present(textAlertController(context: self.context, title: nil, text: self.presentationData.strings.Gallery_WaitForVideoDownoad, actions: [TextAlertAction(type: .defaultAction, title: self.presentationData.strings.Common_OK, action: {
-                                })]), in: .window(.root))
+                                self.downloadVideoToPhotos(reference, peerId: message.id.peerId)
                             }
                         }
                     })))
@@ -3858,7 +3969,8 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
                     })))
                 }
                 
-                if let (message, _, _) = strongSelf.contentInfo(), let image = message.effectiveMedia.first(where: { $0 is TelegramMediaImage }) as? TelegramMediaImage, !message.isCopyProtected() && !item.peerIsCopyProtected && message.paidContent == nil {
+                if let (message, _, _) = strongSelf.contentInfo(), let image = message.effectiveMedia.first(where: { $0 is TelegramMediaImage }) as? TelegramMediaImage,
+                   canSaveMediaFromGallery(message: message, peerIsCopyProtected: item.peerIsCopyProtected) {
                     let context = strongSelf.context
                     var videoReference: AnyMediaReference?
                     if let video = image.video {
@@ -3868,7 +3980,9 @@ final class UniversalVideoGalleryItemNode: ZoomableContentGalleryItemNode {
                         f(.default)
                         
                         let _ = (SaveToCameraRoll.saveToCameraRoll(context: context, userLocation: .peer(message.id.peerId), mediaReference: .message(message: MessageReference(message), media: image), video: videoReference)
-                        |> deliverOnMainQueue).start(completed: { [weak self] in
+                        |> filter { $0 == 1.0 }
+                        |> take(1)
+                        |> deliverOnMainQueue).startStandalone(next: { [weak self] _ in
                             guard let strongSelf = self else {
                                 return
                             }

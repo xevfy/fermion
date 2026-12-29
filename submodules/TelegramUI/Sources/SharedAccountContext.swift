@@ -760,6 +760,7 @@ public final class SharedAccountContextImpl: SharedAccountContext {
                             let context = AccountContextImpl(sharedContext: self, account: account, limitsConfiguration: accountRecord.3.limitsConfiguration ?? .defaultValue, contentSettings: accountRecord.3.contentSettings ?? .default, appConfiguration: accountRecord.3.appConfiguration ?? .defaultValue, availableReplyColors: accountRecord.3.availableReplyColors, availableProfileColors: accountRecord.3.availableProfileColors)
 
                             self.activeAccountsValue!.accounts.append((account.id, context, accountRecord.2))
+                            FermionHistoryStore.shared.activate(account: account.peerId)
                             
                             self.managedAccountDisposables.set(self.updateAccountBackupData(account: account).start(), forKey: account.id)
                             account.resetStateManagement()
@@ -782,6 +783,14 @@ public final class SharedAccountContextImpl: SharedAccountContext {
                 for id in removedIds {
                     hadUpdates = true
                     if let index = self.activeAccountsValue?.accounts.firstIndex(where: { $0.0 == id }) {
+                        if let removed = self.activeAccountsValue?.accounts[index].1.account {
+                            let remainsActive = self.activeAccountsValue?.accounts.contains { account in
+                                account.0 != id && records[account.0] != nil && account.1.account.peerId == removed.peerId
+                            } ?? false
+                            if !remainsActive {
+                                FermionHistoryStore.shared.remove(account: removed.peerId)
+                            }
+                        }
                         self.activeAccountsValue?.accounts.remove(at: index)
                         self.managedAccountDisposables.set(nil, forKey: id)
                     }
@@ -2381,10 +2390,8 @@ public final class SharedAccountContextImpl: SharedAccountContext {
         return presentAddMembersImpl(context: context, updatedPresentationData: updatedPresentationData, parentController: parentController, groupPeer: groupPeer, selectAddMemberDisposable: selectAddMemberDisposable, addMemberDisposable: addMemberDisposable)
     }
     
-    public func makeChatMessagePreviewItem(context: AccountContext, messages: [Message], theme: PresentationTheme, strings: PresentationStrings, wallpaper: TelegramWallpaper, fontSize: PresentationFontSize, chatBubbleCorners: PresentationChatBubbleCorners, dateTimeFormat: PresentationDateTimeFormat, nameOrder: PresentationPersonNameOrder, forcedResourceStatus: FileMediaResourceStatus?, tapMessage: ((Message) -> Void)?, clickThroughMessage: ((UIView?, CGPoint?) -> Void)? = nil, backgroundNode: ASDisplayNode?, availableReactions: AvailableReactions?, accountPeer: Peer?, isCentered: Bool, isPreview: Bool, isStandalone: Bool, rank: String?, rankRole: ChatRankInfoScreenRole?, isGiftMessageComposerPreview: Bool) -> ListViewItem {
-        let controllerInteraction: ChatControllerInteraction
-
-        controllerInteraction = ChatControllerInteraction(
+    static func makeChatPreviewInteraction(context: AccountContext, backgroundNode: ASDisplayNode?, tapMessage: ((Message) -> Void)? = nil, clickThroughMessage: ((UIView?, CGPoint?) -> Void)? = nil, isGiftMessageComposerPreview: Bool = false) -> ChatControllerInteraction {
+        return ChatControllerInteraction(
             openMessage: { message, _ in
                 guard isGiftMessageComposerPreview, let tapMessage else {
                     return false
@@ -2630,7 +2637,11 @@ public final class SharedAccountContextImpl: SharedAccountContext {
             stickerSettings: ChatInterfaceStickerSettings(),
             presentationContext: ChatPresentationContext(context: context, backgroundNode: backgroundNode as? WallpaperBackgroundNode)
         )
-        
+    }
+
+    public func makeChatMessagePreviewItem(context: AccountContext, messages: [Message], theme: PresentationTheme, strings: PresentationStrings, wallpaper: TelegramWallpaper, fontSize: PresentationFontSize, chatBubbleCorners: PresentationChatBubbleCorners, dateTimeFormat: PresentationDateTimeFormat, nameOrder: PresentationPersonNameOrder, forcedResourceStatus: FileMediaResourceStatus?, tapMessage: ((Message) -> Void)?, clickThroughMessage: ((UIView?, CGPoint?) -> Void)? = nil, backgroundNode: ASDisplayNode?, availableReactions: AvailableReactions?, accountPeer: Peer?, isCentered: Bool, isPreview: Bool, isStandalone: Bool, rank: String?, rankRole: ChatRankInfoScreenRole?, isGiftMessageComposerPreview: Bool) -> ListViewItem {
+        let controllerInteraction = Self.makeChatPreviewInteraction(context: context, backgroundNode: backgroundNode, tapMessage: tapMessage, clickThroughMessage: clickThroughMessage, isGiftMessageComposerPreview: isGiftMessageComposerPreview)
+
         var entryAttributes = ChatMessageEntryAttributes()
         entryAttributes.isCentered = isCentered
         entryAttributes.isGiftMessageComposerPreview = isGiftMessageComposerPreview

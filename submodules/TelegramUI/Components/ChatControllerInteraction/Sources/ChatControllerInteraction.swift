@@ -39,6 +39,11 @@ public struct ChatInterfaceHighlightedState: Equatable {
     }
 }
 
+public enum FermionTextSelectionTool {
+    case assistant
+    case plugin
+}
+
 public struct ChatInterfacePollActionState: Equatable {
     public var pollMessageIdsInProgress: [EngineMessage.Id: [Data]] = [:]
     
@@ -354,6 +359,7 @@ public final class ChatControllerInteraction: ChatControllerInteractionProtocol 
     public var seenOneTimeAnimatedMedia = Set<EngineMessage.Id>()
     public var freshWalletTransferMessageIds = Set<EngineMessage.Id>()
     public var requestWalletTransferArrival: ((EngineRawMessage) -> Void)?
+    public var presentFermionTextTool: ((EngineRawMessage, String, FermionTextSelectionTool) -> Void)?
     public var walletTransferArrivalState: ((EngineMessage.Id) -> WalletTransferArrivalState?)?
     public var cancelWalletTransferArrival: ((EngineMessage.Id) -> Void)?
     public var currentMessageWithLoadingReplyThread: EngineMessage.Id?

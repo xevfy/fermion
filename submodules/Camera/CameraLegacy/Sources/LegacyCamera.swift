@@ -53,11 +53,15 @@ final class CameraDeviceContext {
     let input = CameraInput()
     let output: CameraOutput
         
-    init(session: CameraSession, exclusive: Bool, additional: Bool, ciContext: CIContext, colorSpace: CGColorSpace, isRoundVideo: Bool = false) {
+    private let preferUltraWide: Bool
+
+    init(session: CameraSession, exclusive: Bool, additional: Bool, ciContext: CIContext, colorSpace: CGColorSpace,
+         isRoundVideo: Bool = false, preferUltraWide: Bool = false) {
         self.session = session
         self.exclusive = exclusive
         self.additional = additional
         self.isRoundVideo = isRoundVideo
+        self.preferUltraWide = preferUltraWide
         self.output = CameraOutput(exclusive: exclusive, ciContext: ciContext, colorSpace: colorSpace, use32BGRA: isRoundVideo)
     }
     
@@ -68,14 +72,14 @@ final class CameraDeviceContext {
         
         self.previewView = previewView
                 
-        self.device.configure(for: session, position: position, dual: !self.exclusive || self.additional, switchAudio: switchAudio)
+        self.device.configure(for: session, position: position, dual: !self.exclusive || self.additional, switchAudio: switchAudio, preferUltraWide: self.preferUltraWide)
         self.device.configureDeviceFormat(maxDimensions: self.maxDimensions(additional: self.additional, preferWide: preferWide), maxFramerate: self.preferredMaxFrameRate(useLower: preferLowerFramerate))
         self.input.configure(for: session, device: self.device, audio: audio && switchAudio)
         self.output.configure(for: session, device: self.device, input: self.input, previewView: previewView, audio: audio && switchAudio, photo: photo, metadata: metadata)
         
         self.output.configureVideoStabilization()
         
-        self.device.resetZoom(neutral: self.exclusive || !self.additional)
+        self.device.resetZoom(neutral: self.exclusive || !self.additional, preferUltraWide: self.preferUltraWide)
     }
     
     func invalidate(switchAudio: Bool = true) {
@@ -118,6 +122,11 @@ private final class CameraContext {
     private let colorSpace: CGColorSpace
     
     private var mainDeviceContext: CameraDeviceContext?
+    let zoomRange = ValuePromise<Camera.ZoomRange?>(nil, ignoreRepeated: true)
+
+    private func publishZoomRange() {
+        self.zoomRange.set(self.mainDeviceContext?.device.zoomRange)
+    }
     private var additionalDeviceContext: CameraDeviceContext?
 
     private let initialConfiguration: Camera.Configuration
@@ -383,7 +392,9 @@ private final class CameraContext {
                 let preferWide = self.initialConfiguration.preferWide || self.initialConfiguration.isRoundVideo
                 let preferLowerFramerate = self.initialConfiguration.preferLowerFramerate || self.initialConfiguration.isRoundVideo
                 
-                self.mainDeviceContext = CameraDeviceContext(session: self.session, exclusive: true, additional: false, ciContext: self.ciContext, colorSpace: self.colorSpace, isRoundVideo: self.initialConfiguration.isRoundVideo)
+                self.mainDeviceContext = CameraDeviceContext(session: self.session, exclusive: true, additional: false, ciContext: self.ciContext,
+                    colorSpace: self.colorSpace, isRoundVideo: self.initialConfiguration.isRoundVideo,
+                    preferUltraWide: self.initialConfiguration.preferUltraWide)
                 self.mainDeviceContext?.configure(position: self.positionValue, previewView: self.simplePreviewView, audio: self.initialConfiguration.audio, photo: self.initialConfiguration.photo, metadata: self.initialConfiguration.metadata, preferWide: preferWide, preferLowerFramerate: preferLowerFramerate)
             }
             self.mainDeviceContext?.output.processSampleBuffer = { [weak self] sampleBuffer, pixelBuffer, connection in
@@ -485,6 +496,7 @@ private final class CameraContext {
         self.session.session.beginConfiguration()
         f()
         self.session.session.commitConfiguration()
+        self.publishZoomRange()
     }
     
     var hasTorch: Signal<Bool, NoError> {
@@ -514,6 +526,7 @@ private final class CameraContext {
     }
     
     func setZoomLevel(_ zoomLevel: CGFloat) {
+        defer { self.publishZoomRange() }
         if self.initialConfiguration.isRoundVideo {
             if self.positionValue == .front {
                 self.additionalDeviceContext?.device.setZoomLevel(zoomLevel)
@@ -526,6 +539,7 @@ private final class CameraContext {
     }
     
     func setZoomDelta(_ zoomDelta: CGFloat) {
+        defer { self.publishZoomRange() }
         if self.initialConfiguration.isRoundVideo {
             if self.positionValue == .front {
                 self.additionalDeviceContext?.device.setZoomDelta(zoomDelta)
@@ -905,6 +919,21 @@ final class LegacyCamera: CameraProtocol {
         }
     }
     
+    var zoomRange: Signal<Camera.ZoomRange?, NoError> {
+        Signal { subscriber in
+            let disposable = MetaDisposable()
+            self.queue.async {
+                guard let context = self.contextRef?.takeUnretainedValue() else {
+                    subscriber.putNext(nil)
+                    subscriber.putCompletion()
+                    return
+                }
+                disposable.set(context.zoomRange.get().start(next: subscriber.putNext, completed: subscriber.putCompletion))
+            }
+            return disposable
+        }
+    }
+
     func setZoomLevel(_ zoomLevel: CGFloat) {
         self.queue.async {
             if let context = self.contextRef?.takeUnretainedValue() {

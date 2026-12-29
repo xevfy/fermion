@@ -60,7 +60,9 @@ func chatHistoryEntriesForView(
     adMessage: Message?,
     dynamicAdMessages: [Message],
     isMusicPlaylist: Bool,
-    pinToTopStableId: EngineMessage.StableId?
+    pinToTopStableId: EngineMessage.StableId?,
+    deletedMarkers: (style: Int, messages: [FermionHistoryStore.DeletedMessage]),
+    blockedAuthors: Set<PeerId>
 ) -> ([ChatHistoryEntry], ChatHistoryEntriesForViewState) {
     var currentState = currentState
     
@@ -140,9 +142,37 @@ func chatHistoryEntriesForView(
         }
     }
     
+    let filters = FermionFilterEngine.shared
+    let filterHistory = filters.hasRules && subject == nil && !isMusicPlaylist
     var count = 0
     loop: for entry in view.entries {
         var message = entry.message.withAppliedEphemeralReplacementMessage()
+        if let author = message.author?.id, blockedAuthors.contains(author), message.flags.contains(.Incoming),
+           !message.media.contains(where: { $0 is TelegramMediaAction }) {
+            continue loop
+        }
+        if filterHistory, message.id.namespace == Namespaces.Message.Cloud,
+           message.id.peerId != context.account.peerId, message.flags.contains(.Incoming),
+           !message.containsSecretMedia, !message.media.contains(where: { $0 is TelegramMediaAction }) {
+            let scope: FermionFilterRule.Scope
+            switch message.id.peerId.namespace {
+            case Namespaces.Peer.CloudChannel:
+                if let peer = message.peers[message.id.peerId] as? TelegramChannel, case .group = peer.info {
+                    scope = .group
+                } else {
+                    scope = .channel
+                }
+            case Namespaces.Peer.CloudGroup: scope = .group
+            default: scope = .user
+            }
+            func buttonTitles() -> String {
+                guard let markup = message.attributes.first(where: { $0 is ReplyMarkupMessageAttribute }) as? ReplyMarkupMessageAttribute else { return "" }
+                return markup.rows.flatMap { $0.buttons.map(\.title) }.joined(separator: "\n")
+            }
+            if filters.hides(text: message.text, buttons: buttonTitles(), scope: scope, peerId: message.id.peerId.id._internalGetInt64Value(), media: message.media.contains(where: { !($0 is TelegramMediaWebpage) })) {
+                continue loop
+            }
+        }
         var isRead = entry.isRead
         
         var pinToTop = false
@@ -862,6 +892,30 @@ func chatHistoryEntriesForView(
         return ([], currentState)
     }
     
+    if !view.isLoading, !associatedData.isCopyProtectionEnabled, let peerId = location.peerId, !deletedMarkers.messages.isEmpty {
+        // Add local rows only inside the portion of history loaded on this device.
+        // Never feed synthetic messages into the selection, unread or forwarding paths.
+        let loadedIds = Set(view.entries.map { $0.message.id })
+        let lower = (view.earlierId != nil || view.holeEarlier) ? view.entries.first?.message.index : .absoluteLowerBound()
+        let upper = (view.laterId != nil || view.holeLater) ? view.entries.last?.message.index : .absoluteUpperBound()
+        if let lower, let upper {
+            let archived = deletedMarkers.messages.compactMap { message -> (MessageIndex, FermionHistoryStore.Revision)? in
+                let id = MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: message.id)
+                let index = MessageIndex(id: id, timestamp: message.revision.messageDate)
+                guard lower <= index, index <= upper, !loadedIds.contains(id) else { return nil }
+                return (index, message.revision)
+            }.sorted { $0.0 < $1.0 }
+            var insertion = 0
+            for (index, revision) in archived {
+                while insertion < entries.count, entries[insertion].index < index {
+                    insertion += 1
+                }
+                entries.insert(.fermionDeleted(index, presentationData, revision, deletedMarkers.style == 2), at: insertion)
+                insertion += 1
+            }
+        }
+    }
+
     if reverse {
         return (entries.reversed(), currentState)
     } else {

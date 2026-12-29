@@ -19,6 +19,8 @@ import ComponentDisplayAdapters
 extension SettingsSearchableItemIcon {
     func image() -> UIImage? {
         switch self {
+            case .fermion:
+                return FermionArtwork.settingsIcon
             case .profile:
                 return PresentationResourcesSettings.privateChats
             case .proxy:

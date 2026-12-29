@@ -26,6 +26,7 @@ public final class ChatMessageItemImpl: ChatMessageItem, CustomStringConvertible
     public let controllerInteraction: ChatControllerInteraction
     public let content: ChatMessageItemContent
     public let disableDate: Bool
+    public let fermionShot: (showAuthor: Bool?, reserveAvatarSpace: Bool)?
     public let effectiveAuthorId: EnginePeer.Id?
     public let additionalContent: ChatMessageItemAdditionalContent?
     
@@ -102,7 +103,7 @@ public final class ChatMessageItemImpl: ChatMessageItem, CustomStringConvertible
         }
     }
     
-    public init(presentationData: ChatPresentationData, context: AccountContext, chatLocation: ChatLocation, associatedData: ChatMessageItemAssociatedData, controllerInteraction: ChatControllerInteraction, content: ChatMessageItemContent, disableDate: Bool = false, additionalContent: ChatMessageItemAdditionalContent? = nil) {
+    public init(presentationData: ChatPresentationData, context: AccountContext, chatLocation: ChatLocation, associatedData: ChatMessageItemAssociatedData, controllerInteraction: ChatControllerInteraction, content: ChatMessageItemContent, disableDate: Bool = false, additionalContent: ChatMessageItemAdditionalContent? = nil, fermionShot: (showAuthor: Bool?, reserveAvatarSpace: Bool)? = nil) {
         self.presentationData = presentationData
         self.context = context
         self.chatLocation = chatLocation
@@ -111,6 +112,7 @@ public final class ChatMessageItemImpl: ChatMessageItem, CustomStringConvertible
         self.content = content
         self.disableDate = disableDate || !controllerInteraction.chatIsRotated
         self.additionalContent = additionalContent
+        self.fermionShot = fermionShot
         
         var avatarHeader: ChatMessageAvatarHeader?
         let incoming = content.effectivelyIncoming(self.context.account.peerId)

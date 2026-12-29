@@ -13,6 +13,7 @@ public struct OutgoingContentInfoFlags: OptionSet {
     }
     
     public static let disableLinkPreviews = OutgoingContentInfoFlags(rawValue: 1 << 0)
+    static let uploadMediaAsCopy = OutgoingContentInfoFlags(rawValue: 1 << 1)
 }
 
 public class OutgoingContentInfoMessageAttribute: MessageAttribute {

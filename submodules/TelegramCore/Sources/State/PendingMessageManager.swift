@@ -218,6 +218,7 @@ public final class PendingMessageManager {
         case didMove(fromThreadId: Int64, toThreadId: Int64)
     }
     
+    private let presenceManager: AccountPresenceManager
     private let network: Network
     private let postbox: Postbox
     private let accountPeerId: PeerId
@@ -253,7 +254,8 @@ public final class PendingMessageManager {
     
     private let correlationIdToSentMessageId: Atomic<CorrelationIdToSentMessageId> = Atomic(value: CorrelationIdToSentMessageId())
     
-    init(network: Network, postbox: Postbox, accountPeerId: PeerId, auxiliaryMethods: AccountAuxiliaryMethods, stateManager: AccountStateManager, localInputActivityManager: PeerInputActivityManager, messageMediaPreuploadManager: MessageMediaPreuploadManager, revalidationContext: MediaReferenceRevalidationContext) {
+    init(network: Network, postbox: Postbox, accountPeerId: PeerId, auxiliaryMethods: AccountAuxiliaryMethods, stateManager: AccountStateManager, localInputActivityManager: PeerInputActivityManager, messageMediaPreuploadManager: MessageMediaPreuploadManager, revalidationContext: MediaReferenceRevalidationContext, presenceManager: AccountPresenceManager) {
+        self.presenceManager = presenceManager
         Logger.shared.log("PendingMessageManager", "create instance")
         self.network = network
         self.postbox = postbox
@@ -511,6 +513,9 @@ public final class PendingMessageManager {
                 |> deliverOn(self.queue)).start(next: { [weak self] peerIdsWithDeliveredMessages in
                     guard let strongSelf = self else {
                         return
+                    }
+                    if !peerIdsWithDeliveredMessages.isEmpty {
+                        strongSelf.presenceManager.didSendMessage()
                     }
                     for (peerId, deliveredMessages) in peerIdsWithDeliveredMessages {
                         if let context = strongSelf.peerSummaryContexts[peerId] {
@@ -2369,6 +2374,9 @@ public final class PendingMessageManager {
         return applyUpdateMessage(postbox: postbox, stateManager: stateManager, message: message, cacheReferenceKey: content.cacheReferenceKey, result: result, accountPeerId: self.accountPeerId, pendingMessageEvent: { [weak self] pendingMessageDelivered in
             queue.async {
                 if let strongSelf = self {
+                    if pendingMessageDelivered.id.namespace == Namespaces.Message.Cloud {
+                        strongSelf.presenceManager.didSendMessage()
+                    }
                     if let context = strongSelf.peerSummaryContexts[message.id.peerId] {
                         for subscriber in context.messageDeliveredSubscribers.copyItems() {
                             subscriber([pendingMessageDelivered])
@@ -2418,6 +2426,9 @@ public final class PendingMessageManager {
         return applyUpdateGroupMessages(postbox: postbox, stateManager: stateManager, messages: messages, result: result, pendingMessageEvents: { [weak self] pendingMessagesDelivered in
             queue.async {
                 if let strongSelf = self {
+                    if pendingMessagesDelivered.contains(where: { $0.id.namespace == Namespaces.Message.Cloud }) {
+                        strongSelf.presenceManager.didSendMessage()
+                    }
                     if let message = messages.first, let context = strongSelf.peerSummaryContexts[message.id.peerId], !pendingMessagesDelivered.isEmpty {
                         for subscriber in context.messageDeliveredSubscribers.copyItems() {
                             subscriber(pendingMessagesDelivered)

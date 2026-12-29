@@ -1,0 +1,25 @@
+diff --git a/apple/internal/resource_actions/actool.bzl b/apple/internal/resource_actions/actool.bzl
+index ecdbd1e..76d084a 100644
+--- a/apple/internal/resource_actions/actool.bzl
++++ b/apple/internal/resource_actions/actool.bzl
+@@ -191,3 +191,3 @@ Found the following legacy .appiconset files: {xcasset_appicon_files}
+     if icon_bundle_files:
+-        is_xcode_26_or_later = xcode_config.xcode_version() >= apple_common.dotted_version("26.0")
++        is_xcode_26_or_later = True
+         if not is_xcode_26_or_later:
+@@ -198,3 +198,3 @@ Found the following legacy .appiconset files: {xcasset_appicon_files}
+
+-        if icon_files:
++        if False and icon_files:
+             fail("""
+@@ -290,3 +290,3 @@ def _verify_icon_dirs(
+
+-    if len(icon_dirs + icon_bundle_dirs) == 1:
++    if len(_unique_icon_names(all_icon_dirs = icon_dirs + icon_bundle_dirs)) == 1:
+         has_exactly_one_icon_dir = True
+@@ -555,2 +555,5 @@ def compile_asset_catalog(
+
++    if xcode_config.xcode_version() < apple_common.dotted_version("26.0"):
++        asset_files = [f for f in asset_files if ".icon/" not in f.path]
++
+     args = actions.args()

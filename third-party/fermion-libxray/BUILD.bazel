@@ -1,0 +1,7 @@
+exports_files(["libxray.BUILD.bazel"])
+
+filegroup(
+    name = "license_notices",
+    srcs = ["LibXray-LICENSE.txt", "Xray-core-LICENSE.txt"],
+    visibility = ["//visibility:public"],
+)

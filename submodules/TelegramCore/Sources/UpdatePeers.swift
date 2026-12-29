@@ -193,11 +193,37 @@ func updatePeers(transaction: Transaction, accountPeerId: PeerId, peers: Accumul
         }
     }
     for (_, peer) in peers.peers {
+        if FermionSettings.shared.value(.retainClosedChats),
+           let previous = transaction.getPeer(peer.id),
+           let title = fermionClosedChatTitle(previous: previous, updated: peer) {
+            let namespace = Namespaces.Message.Cloud
+            let messages = transaction.getMessages(peerId: peer.id, namespace: namespace,
+                from: .upperBound(peerId: peer.id, namespace: namespace), includeFrom: false,
+                to: .lowerBound(peerId: peer.id, namespace: namespace), limit: 1000)
+            FermionHistoryStore.shared.captureClosedChat(account: accountPeerId, peerId: peer.id, title: title, messages: messages)
+        }
         parsedPeers.append(peer)
     }
     updatePeersCustom(transaction: transaction, peers: parsedPeers, update: { _, updated in updated })
     
     updatePeerPresences(transaction: transaction, accountPeerId: accountPeerId, peerPresences: peers.users)
+}
+
+func fermionClosedChatTitle(previous: Peer, updated: Peer) -> String? {
+    guard previous.id == updated.id else { return nil }
+    if let previous = previous as? TelegramChannel, let updated = updated as? TelegramChannel {
+        let wasMember = previous.participationStatus == .member && previous.bannedRights?.flags.contains(.banReadMessages) != true
+        let lostAccess = updated.participationStatus == .kicked || updated.bannedRights?.flags.contains(.banReadMessages) == true
+        if wasMember, lostAccess, !previous.flags.contains(.copyProtectionEnabled), !updated.flags.contains(.copyProtectionEnabled) {
+            return previous.title
+        }
+    }
+    if let previous = previous as? TelegramGroup, let updated = updated as? TelegramGroup,
+       previous.membership == .Member, updated.membership == .Removed,
+       !previous.flags.contains(.copyProtectionEnabled), !updated.flags.contains(.copyProtectionEnabled) {
+        return previous.title
+    }
+    return nil
 }
 
 func _internal_updatePeerIsContact(transaction: Transaction, user: TelegramUser, isContact: Bool) {

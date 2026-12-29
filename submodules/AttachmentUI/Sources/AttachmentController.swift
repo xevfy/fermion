@@ -294,6 +294,8 @@ public protocol AttachmentMediaPickerContext {
     func setPrice(_ price: Int64) -> Void
 
     var hasTimers: Bool { get }
+    var canSendVideoAsFile: Bool { get }
+    func sendVideoAsFile()
 
     var loadingProgress: Signal<CGFloat?, NoError> { get }
     var mainButtonState: Signal<AttachmentMainButtonState?, NoError> { get }
@@ -309,6 +311,9 @@ public protocol AttachmentMediaPickerContext {
 }
 
 public extension AttachmentMediaPickerContext {
+    var canSendVideoAsFile: Bool { false }
+    func sendVideoAsFile() {}
+
     var selectionCount: Signal<Int, NoError> {
         return .single(0)
     }

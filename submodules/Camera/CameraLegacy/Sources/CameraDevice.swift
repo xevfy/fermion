@@ -30,12 +30,14 @@ final class CameraDevice {
     
     private(set) var audioDevice: AVCaptureDevice? = nil
         
-    func configure(for session: CameraSession, position: Camera.Position, dual: Bool, switchAudio: Bool) {
+    func configure(for session: CameraSession, position: Camera.Position, dual: Bool, switchAudio: Bool, preferUltraWide: Bool) {
         self.position = position
         
         var selectedDevice: AVCaptureDevice?
         if #available(iOS 13.0, *), position != .front && !dual {
             if let device = AVCaptureDevice.default(.builtInTripleCamera, for: .video, position: position) {
+                selectedDevice = device
+            } else if preferUltraWide, let device = AVCaptureDevice.default(.builtInDualWideCamera, for: .video, position: position) {
                 selectedDevice = device
             } else if let device = AVCaptureDevice.default(.builtInDualCamera, for: .video, position: position) {
                 selectedDevice = device
@@ -301,6 +303,16 @@ final class CameraDevice {
         }
     }
     
+    var zoomRange: Camera.ZoomRange? {
+        guard let device = self.videoDevice else { return nil }
+        let minimum = self.clampedZoomFactor(device.minAvailableVideoZoomFactor, for: device)
+        let neutral = device.neutralZoomFactor
+        let factor = device.videoZoomFactor
+        let maximum = max(factor, self.clampedZoomFactor(neutral * 8.0, for: device))
+        guard minimum < maximum else { return nil }
+        return Camera.ZoomRange(minimum: minimum, maximum: maximum, factor: factor, neutral: neutral)
+    }
+
     func setZoomLevel(_ zoomLevel: CGFloat) {
         guard let device = self.videoDevice else {
             return
@@ -331,12 +343,14 @@ final class CameraDevice {
         }
     }
     
-    func resetZoom(neutral: Bool = true) {
+    func resetZoom(neutral: Bool = true, preferUltraWide: Bool = false) {
         guard let device = self.videoDevice else {
             return
         }
         self.transaction(device) { device in
-            let target = neutral ? device.neutralZoomFactor : device.minAvailableVideoZoomFactor
+            let canUseUltraWide = preferUltraWide && self.position == .back
+                && device.constituentDevices.contains { $0.deviceType == .builtInUltraWideCamera }
+            let target = neutral && !canUseUltraWide ? device.neutralZoomFactor : device.minAvailableVideoZoomFactor
             device.videoZoomFactor = self.clampedZoomFactor(target, for: device)
         }
     }

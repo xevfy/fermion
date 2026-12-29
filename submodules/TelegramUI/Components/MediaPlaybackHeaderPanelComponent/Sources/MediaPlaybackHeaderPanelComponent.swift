@@ -134,7 +134,6 @@ public final class MediaPlaybackHeaderPanelComponent: Component {
                     }
                 }
                 
-                panel.containerNode.headerNode.displayScrubber = component.data.item.playbackData?.type != .instantVideo
                 panel.getController = { [weak self] in
                     guard let self, let component = self.component else {
                         return nil
@@ -377,6 +376,38 @@ public final class MediaPlaybackHeaderPanelComponent: Component {
                 }
             }
             
+            let header = panel.containerNode.headerNode
+            header.displayScrubber = component.data.item.playbackData?.type != .instantVideo
+            header.seekNoteBy = nil
+            if FermionSettings.shared.value(.extendedPlaybackControls),
+               case .voice = component.data.kind,
+               let playbackData = component.data.item.playbackData,
+               case let .telegramFile(_, _, isViewOnce) = playbackData.source, !isViewOnce,
+               let itemId = component.data.item.id as? PeerMessagesMediaPlaylistItemId,
+               itemId.messageId.peerId.namespace != Namespaces.Peer.SecretChat {
+                let mediaManager = component.context.sharedContext.mediaManager
+                let accountId = component.data.account.id
+                let messageId = itemId.messageId
+                header.displayScrubber = true
+                header.seekNoteBy = { offset in
+                    let _ = (mediaManager.globalMediaPlayerState
+                    |> take(1)
+                    |> deliverOnMainQueue).startStandalone(next: { current in
+                        guard case let (account, .state(playback), .voice)? = current, account.id == accountId,
+                              (playback.item.id as? PeerMessagesMediaPlaylistItemId)?.messageId == messageId else {
+                            return
+                        }
+                        let status = playback.status
+                        guard status.duration.isFinite, status.duration > 0.0, status.timestamp.isFinite else { return }
+                        var position = status.timestamp
+                        if case .playing = status.status, status.generationTimestamp > 0.0 {
+                            position += max(0.0, CACurrentMediaTime() - status.generationTimestamp) * status.baseRate
+                        }
+                        mediaManager.playlistControl(.seek(min(status.duration, max(0.0, position + offset))), type: .voice)
+                    })
+                }
+            }
+
             let size = CGSize(width: availableSize.width, height: 40.0)
             let panelFrame = CGRect(origin: CGPoint(), size: size)
             transition.setFrame(view: panel.view, frame: panelFrame)

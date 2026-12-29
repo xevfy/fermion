@@ -4021,9 +4021,10 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
         self.filterDisposable.set((combineLatest(queue: .mainQueue(),
             filterItems,
             self.context.account.postbox.peerView(id: self.context.account.peerId),
-            self.context.engine.data.get(TelegramEngine.EngineData.Item.Configuration.UserLimits(isPremium: false))
+            self.context.engine.data.get(TelegramEngine.EngineData.Item.Configuration.UserLimits(isPremium: false)),
+            FermionSettings.shared.changes
         )
-        |> deliverOnMainQueue).startStrict(next: { [weak self] countAndFilterItems, peerView, limits in
+        |> deliverOnMainQueue).startStrict(next: { [weak self] countAndFilterItems, peerView, limits, _ in
             guard let strongSelf = self else {
                 return
             }
@@ -4032,18 +4033,32 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
             strongSelf.isPremium = isPremium ?? false
             
             let (_, items) = countAndFilterItems
+            let hasCustomFilters = items.contains { item in
+                if case .filter = item.0 {
+                    return true
+                }
+                return false
+            }
+            let shouldHideAllChats = FermionSettings.shared.hideAllChatsTab && hasCustomFilters
+            let hideFolderCounters = FermionSettings.shared.hideFolderCounters
             var filterItems: [ChatListFilterTabEntry] = []
             
             for (filter, unreadCount, hasUnmutedUnread) in items {
                 switch filter {
                     case .allChats:
+                        if shouldHideAllChats {
+                            continue
+                        }
                         if let isPremium = isPremium, !isPremium && filterItems.count > 0 {
                             filterItems.insert(.all(unreadCount: 0), at: 0)
                         } else {
                             filterItems.append(.all(unreadCount: 0))
                         }
                     case let .filter(id, title, _, _):
-                        filterItems.append(.filter(id: id, text: title, unread: ChatListFilterTabEntryUnreadCount(value: unreadCount, hasUnmuted: hasUnmutedUnread)))
+                        let unread = hideFolderCounters
+                            ? ChatListFilterTabEntryUnreadCount(value: 0, hasUnmuted: false)
+                            : ChatListFilterTabEntryUnreadCount(value: unreadCount, hasUnmuted: hasUnmutedUnread)
+                        filterItems.append(.filter(id: id, text: title, unread: unread))
                 }
             }
             
@@ -4053,9 +4068,17 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                 resolvedItems = []
             }
             
-            let firstItem = countAndFilterItems.1.first?.0 ?? .allChats
+            let firstItem: ChatListFilter?
+            if shouldHideAllChats {
+                firstItem = countAndFilterItems.1.first(where: { item in
+                    if case .filter = item.0 { return true }
+                    return false
+                })?.0 ?? .allChats
+            } else {
+                firstItem = countAndFilterItems.1.first?.0 ?? .allChats
+            }
             let firstItemEntryId: ChatListFilterTabEntryId
-            switch firstItem {
+            switch firstItem ?? .allChats {
                 case .allChats:
                     firstItemEntryId = .all
                 case let .filter(id, _, _, _):
@@ -4068,8 +4091,8 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                 resetCurrentEntry = true
                 if let tabContainerData = strongSelf.tabContainerData {
                     var found = false
-                    if let index = tabContainerData.0.firstIndex(where: { $0.id == selectedEntryId }) {
-                        for i in (0 ..< index - 1).reversed() {
+                    if let index = tabContainerData.0.firstIndex(where: { $0.id == selectedEntryId }), index > 0 {
+                        for i in (0 ..< index).reversed() {
                             if resolvedItems.contains(where: { $0.id == tabContainerData.0[i].id }) {
                                 selectedEntryId = tabContainerData.0[i].id
                                 found = true
@@ -4078,10 +4101,10 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                         }
                     }
                     if !found {
-                        selectedEntryId = .all
+                        selectedEntryId = resolvedItems.first?.id ?? .all
                     }
                 } else {
-                    selectedEntryId = .all
+                    selectedEntryId = resolvedItems.first?.id ?? .all
                 }
             }
             let filtersLimit = isPremium == false ? limits.maxFoldersCount : nil
@@ -4091,6 +4114,9 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
             for item in items {
                 switch item.0 {
                     case .allChats:
+                        if shouldHideAllChats {
+                            continue
+                        }
                         hasAllChats = true
                         if let isPremium = isPremium, !isPremium && availableFilters.count > 0 {
                             availableFilters.insert(.all, at: 0)
@@ -4101,7 +4127,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                         availableFilters.append(.filter(item.0))
                 }
             }
-            if !hasAllChats {
+            if !hasAllChats && !shouldHideAllChats {
                 availableFilters.insert(.all, at: 0)
             }
             strongSelf.chatListDisplayNode.mainContainerNode.updateAvailableFilters(availableFilters, limit: filtersLimit)

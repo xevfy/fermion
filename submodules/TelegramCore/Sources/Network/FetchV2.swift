@@ -466,7 +466,9 @@ private final class FetchImpl {
                 self.defaultPartSize = 128 * 1024
             }
             self.cdnPartSize = 128 * 1024
-            self.masterPendingParts = self.fastDownloads ? fastDownloadMasterPendingParts : 6
+            let canBoost = !isStory && !useMainConnection && !continueInBackground && encryptionKey == nil
+                && (size ?? 0) >= 10 * 1024 * 1024 && FermionSettings.shared.value(.networkSpeedBoost)
+            self.masterPendingParts = self.fastDownloads ? fastDownloadMasterPendingParts : (canBoost ? 10 : 6)
             self.cdnPendingParts = self.fastDownloads ? fastDownloadCdnPendingParts : 6
             
             if let resource = resource as? TelegramCloudMediaResource {

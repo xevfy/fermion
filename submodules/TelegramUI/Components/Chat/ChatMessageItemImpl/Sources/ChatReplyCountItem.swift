@@ -17,6 +17,7 @@ public class ChatReplyCountItem: ListViewItem, ChatHistoryItemWithHeaders {
     public let index: EngineMessage.Index
     public let isComments: Bool
     public let count: Int
+    private(set) var customTitle: String?
     public let presentationData: ChatPresentationData
     public let header: ChatMessageDateHeader
     public let controllerInteraction: ChatControllerInteraction
@@ -31,10 +32,11 @@ public class ChatReplyCountItem: ListViewItem, ChatHistoryItemWithHeaders {
         return AnyEquatable(ChatHistoryItemNeighbor.replyCount(dateHeaderId: self.header.id))
     }
 
-    public init(index: EngineMessage.Index, isComments: Bool, count: Int, presentationData: ChatPresentationData, context: AccountContext, controllerInteraction: ChatControllerInteraction) {
+    public init(index: EngineMessage.Index, isComments: Bool, count: Int, presentationData: ChatPresentationData, context: AccountContext, controllerInteraction: ChatControllerInteraction, customTitle: String? = nil) {
         self.index = index
         self.isComments = isComments
         self.count = count
+        self.customTitle = customTitle
         self.presentationData = presentationData
         self.header = ChatMessageDateHeader(timestamp: index.timestamp, separableThreadId: nil, scheduled: false, displayHeader: nil, presentationData: presentationData, controllerInteraction: controllerInteraction, context: context)
         self.controllerInteraction = controllerInteraction
@@ -129,7 +131,9 @@ public class ChatReplyCountItemNode: ListViewItemNode {
         
         return { [weak self] item, params, dateAtBottom in
             let text: String
-            if item.count == 0 {
+            if let customTitle = item.customTitle {
+                text = customTitle
+            } else if item.count == 0 {
                 text = item.presentationData.strings.Conversation_DiscussionNotStarted
             } else {
                 text = item.presentationData.strings.Conversation_DiscussionStarted

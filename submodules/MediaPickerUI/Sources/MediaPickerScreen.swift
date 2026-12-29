@@ -3325,6 +3325,11 @@ public final class MediaPickerScreenImpl: ViewController, MediaPickerScreen, Att
     public var mediaPickerContext: AttachmentMediaPickerContext? {
         return MediaPickerContext(controller: self)
     }
+    fileprivate func sendSelectedVideoAsFile() {
+        guard !self.isDismissing, !self.completed else { return }
+        self.isDismissing = true
+        self.controllerNode.send(asFile: true, silently: false, scheduleTime: nil, animated: true, parameters: nil, completion: {})
+    }
 }
 
 final class MediaPickerContext: AttachmentMediaPickerContext {
@@ -3481,6 +3486,25 @@ final class MediaPickerContext: AttachmentMediaPickerContext {
         self.controller?.interaction?.editingState.setForcedCaption(caption, skipUpdate: true)
     }
     
+    var canSendVideoAsFile: Bool {
+        guard let controller, price == nil, !hasTimers,
+              let interaction = controller.interaction,
+              let selection = interaction.selectionState?.selectedItems(), selection.count == 1,
+              let item = selection.first as? TGMediaEditableItem, item.isVideo,
+              !interaction.editingState.spoiler(for: item) else {
+            return false
+        }
+        if case .assets(_, .default) = controller.subject {
+            return true
+        }
+        return false
+    }
+
+    func sendVideoAsFile() {
+        guard canSendVideoAsFile else { return }
+        self.controller?.sendSelectedVideoAsFile()
+    }
+
     func send(mode: AttachmentMediaPickerSendMode, attachmentMode: AttachmentMediaPickerAttachmentMode, parameters: ChatSendMessageActionSheetController.SendParameters?) {
         self.controller?.interaction?.sendSelected(nil, mode == .silently, mode == .whenOnline ? scheduleWhenOnlineTimestamp : nil, true, parameters, {})
     }

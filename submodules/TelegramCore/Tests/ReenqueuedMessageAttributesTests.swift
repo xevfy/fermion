@@ -177,6 +177,14 @@ final class ReenqueuedMessageAttributesTests: XCTestCase {
         XCTAssertEqual(self.describe(self.forwarded(source)), ["entities", "spoiler", "invertMedia", "inlineResult"])
     }
 
+    func testMediaCopyKeepsItsUploadFlagWhenResent() {
+        let requested = OutgoingContentInfoMessageAttribute(flags: [.uploadMediaAsCopy, .disableLinkPreviews])
+        let stored = self.sent([requested])
+        let resent = self.resent(stored)
+        XCTAssertEqual(resent.count, 1)
+        XCTAssertEqual((resent.first as? OutgoingContentInfoMessageAttribute)?.flags, requested.flags)
+    }
+
     func testAHiddenCaptionTakesItsFormattingAlong() {
         let source: [MessageAttribute] = [
             TextEntitiesMessageAttribute(entities: [MessageTextEntity(range: 0 ..< 4, type: .Bold)]),

@@ -647,6 +647,9 @@ func opportunisticallyTransformMessageWithMedia(network: Network, postbox: Postb
 
 private func forwardedMessageToBeReuploaded(transaction: Transaction, id: MessageId) -> Message? {
     if let message = transaction.getMessage(id) {
+        if message.fermionForwardsAsCopy {
+            return message
+        }
         if message.id.namespace != Namespaces.Message.Cloud && !Namespaces.Message.allEphemeral.contains(message.id.namespace) {
             return message
         } else {
@@ -797,6 +800,7 @@ public func resendMessages(account: Account, messageIds: [MessageId]) -> Signal<
                     var replyToStoryId: StoryId?
                     var bubbleUpEmojiOrStickersets: [ItemCollectionId] = []
                     var forwardSource: MessageId?
+                    var originalMediaReference: PartialMediaReference?
                     inner: for attribute in message.attributes {
                         if let attribute = attribute as? ReplyMessageAttribute {
                             replyToMessageId = EngineMessageReplySubject(messageId: attribute.messageId, quote: attribute.quote, innerSubject: attribute.innerSubject)
@@ -804,6 +808,7 @@ public func resendMessages(account: Account, messageIds: [MessageId]) -> Signal<
                             replyToStoryId = attribute.storyId
                         } else if let attribute = attribute as? OutgoingMessageInfoAttribute {
                             bubbleUpEmojiOrStickersets = attribute.bubbleUpEmojiOrStickersets
+                            originalMediaReference = attribute.partialReference
                             continue inner
                         } else if let attribute = attribute as? ForwardSourceInfoAttribute {
                             forwardSource = attribute.messageId
@@ -819,7 +824,16 @@ public func resendMessages(account: Account, messageIds: [MessageId]) -> Signal<
                     if let forwardSource = forwardSource {
                         messages.append(.forward(source: forwardSource, threadId: nil, grouping: .auto, attributes: filteredAttributes, correlationId: nil))
                     } else {
-                        messages.append(.message(text: message.text, attributes: filteredAttributes, inlineStickers: [:], mediaReference: message.media.first.flatMap(AnyMediaReference.standalone), threadId: message.threadId, replyToMessageId: replyToMessageId, replyToStoryId: replyToStoryId, localGroupingKey: message.groupingKey, correlationId: nil, bubbleUpEmojiOrStickersets: bubbleUpEmojiOrStickersets))
+                        let uploadMediaAsCopy = filteredAttributes.contains {
+                            ($0 as? OutgoingContentInfoMessageAttribute)?.flags.contains(.uploadMediaAsCopy) == true
+                        }
+                        let mediaReference = message.media.first.map { media in
+                            if uploadMediaAsCopy, let originalMediaReference {
+                                return originalMediaReference.mediaReference(media)
+                            }
+                            return AnyMediaReference.standalone(media: media)
+                        }
+                        messages.append(.message(text: message.text, attributes: filteredAttributes, inlineStickers: [:], mediaReference: mediaReference, threadId: message.threadId, replyToMessageId: replyToMessageId, replyToStoryId: replyToStoryId, localGroupingKey: message.groupingKey, correlationId: nil, bubbleUpEmojiOrStickersets: bubbleUpEmojiOrStickersets))
                     }
                 }
             }
@@ -854,6 +868,8 @@ func enqueueMessages(transaction: Transaction, account: Account, peerId: PeerId,
     }
     
     var localGroupingKeyBySourceKey: [Int64: Int64] = [:]
+    // An album sent via sendMultiMedia cannot share a pending group with server forwards.
+    var copyGroupingKeyBySourceKey: [Int64: Int64] = [:]
     
     var updatedMessages: [(Bool, EnqueueMessage)] = []
     outer: for (transformedMedia, message) in messages {
@@ -887,8 +903,20 @@ func enqueueMessages(transaction: Transaction, account: Account, peerId: PeerId,
                 }
             case let .forward(sourceId, threadId, grouping, forwardAttributes, _):
                 if let sourceMessage = forwardedMessageToBeReuploaded(transaction: transaction, id: sourceId) {
+                    let sendsProtectedCopy = sourceMessage.fermionForwardsAsCopy
                     var mediaReference: AnyMediaReference?
-                    if sourceMessage.id.peerId.namespace == Namespaces.Peer.SecretChat {
+                    if sendsProtectedCopy {
+                        let reference = MessageReference(sourceMessage)
+                        for media in sourceMessage.media {
+                            if let image = media as? TelegramMediaImage {
+                                mediaReference = ImageMediaReference.message(message: reference, media: image).abstract
+                                break
+                            } else if let file = media as? TelegramMediaFile {
+                                mediaReference = FileMediaReference.message(message: reference, media: file).abstract
+                                break
+                            }
+                        }
+                    } else if sourceMessage.id.peerId.namespace == Namespaces.Peer.SecretChat {
                         if let media = sourceMessage.media.first {
                             mediaReference = .standalone(media: media)
                         }
@@ -899,7 +927,34 @@ func enqueueMessages(transaction: Transaction, account: Account, peerId: PeerId,
                         text = ""
                         hidesCaption = true
                     }
-                    updatedMessages.append((transformedMedia, .message(text: text, attributes: forwardCopyRequestedAttributes(sourceAttributes: sourceMessage.attributes, forwardAttributes: forwardAttributes, hidesCaption: hidesCaption), inlineStickers: [:], mediaReference: mediaReference, threadId: threadId, replyToMessageId: threadId.flatMap { EngineMessageReplySubject(messageId: MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: Int32(clamping: $0)), quote: nil, innerSubject: nil) }, replyToStoryId: nil, localGroupingKey: forwardGroupingKey(grouping: grouping, sourceGroupingKey: sourceMessage.groupingKey, generatedKeys: &localGroupingKeyBySourceKey), correlationId: nil, bubbleUpEmojiOrStickersets: [])))
+                    var copyAttributes = forwardCopyRequestedAttributes(sourceAttributes: sourceMessage.attributes, forwardAttributes: forwardAttributes, hidesCaption: hidesCaption)
+                    let localGroupingKey: Int64?
+                    if sendsProtectedCopy {
+                        copyAttributes.removeAll { $0 is OutgoingChatContextResultMessageAttribute }
+                        if mediaReference != nil {
+                            let contentFlags = copyAttributes.compactMap { ($0 as? OutgoingContentInfoMessageAttribute)?.flags }
+                                .reduce(OutgoingContentInfoFlags.uploadMediaAsCopy) { $0.union($1) }
+                            copyAttributes.removeAll { $0 is OutgoingContentInfoMessageAttribute }
+                            copyAttributes.append(OutgoingContentInfoMessageAttribute(flags: contentFlags))
+                            localGroupingKey = forwardGroupingKey(grouping: grouping, sourceGroupingKey: sourceMessage.groupingKey, generatedKeys: &copyGroupingKeyBySourceKey)
+                        } else {
+                            localGroupingKey = nil
+                        }
+                    } else {
+                        localGroupingKey = forwardGroupingKey(grouping: grouping, sourceGroupingKey: sourceMessage.groupingKey, generatedKeys: &localGroupingKeyBySourceKey)
+                    }
+                    updatedMessages.append((transformedMedia, .message(
+                        text: text,
+                        attributes: copyAttributes,
+                        inlineStickers: [:],
+                        mediaReference: mediaReference,
+                        threadId: threadId,
+                        replyToMessageId: threadId.map { EngineMessageReplySubject(messageId: MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: Int32(clamping: $0)), quote: nil, innerSubject: nil) },
+                        replyToStoryId: nil,
+                        localGroupingKey: localGroupingKey,
+                        correlationId: nil,
+                        bubbleUpEmojiOrStickersets: []
+                    )))
                     continue outer
                 }
         }

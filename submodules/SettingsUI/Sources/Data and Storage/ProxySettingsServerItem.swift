@@ -23,6 +23,7 @@ final class ProxySettingsServerItem: ListViewItem, ItemListItem, ItemListRevealO
     let strings: PresentationStrings
     let systemStyle: ItemListSystemStyle
     let server: ProxyServerSettings
+    let name: String
     let activity: Bool
     let active: Bool
     let color: ItemListCheckboxItemColor
@@ -31,7 +32,7 @@ final class ProxySettingsServerItem: ListViewItem, ItemListItem, ItemListRevealO
     let editing: ProxySettingsServerItemEditing
     let sectionId: ItemListSectionId
     let action: () -> Void
-    let infoAction: () -> Void
+    let infoAction: (() -> Void)?
     let setServerWithRevealedOptions: (ProxyServerSettings?, ProxyServerSettings?) -> Void
     let removeServer: (ProxyServerSettings) -> Void
 
@@ -39,11 +40,12 @@ final class ProxySettingsServerItem: ListViewItem, ItemListItem, ItemListRevealO
         return self.editing.revealed
     }
     
-    init(theme: PresentationTheme, strings: PresentationStrings, systemStyle: ItemListSystemStyle = .legacy, server: ProxyServerSettings, activity: Bool, active: Bool, color: ItemListCheckboxItemColor, label: String, labelAccent: Bool, editing: ProxySettingsServerItemEditing, sectionId: ItemListSectionId, action: @escaping () -> Void, infoAction: @escaping () -> Void, setServerWithRevealedOptions: @escaping (ProxyServerSettings?, ProxyServerSettings?) -> Void, removeServer: @escaping (ProxyServerSettings) -> Void) {
+    init(theme: PresentationTheme, strings: PresentationStrings, systemStyle: ItemListSystemStyle = .legacy, server: ProxyServerSettings, name: String, activity: Bool, active: Bool, color: ItemListCheckboxItemColor, label: String, labelAccent: Bool, editing: ProxySettingsServerItemEditing, sectionId: ItemListSectionId, action: @escaping () -> Void, infoAction: (() -> Void)?, setServerWithRevealedOptions: @escaping (ProxyServerSettings?, ProxyServerSettings?) -> Void, removeServer: @escaping (ProxyServerSettings) -> Void) {
         self.theme = theme
         self.strings = strings
         self.systemStyle = systemStyle
         self.server = server
+        self.name = name
         self.activity = activity
         self.active = active
         self.color = color
@@ -250,8 +252,9 @@ private final class ProxySettingsServerItemNode: ItemListRevealOptionsItemNode {
             // render as `host/my%5Fapp`. The address is already restricted to ASCII
             // alphanumerics, `-`, `_`, `.` and `/` by canonicalHost/canonicalPath.
             let webProxyAddress = item.server.webProxyAddress
-            titleAttributedString.append(NSAttributedString(string: webProxyAddress ?? urlEncodedStringFromString(item.server.host), font: titleFont, textColor: item.theme.list.itemPrimaryTextColor))
-            if webProxyAddress == nil {
+            let title = item.name.isEmpty ? (webProxyAddress ?? urlEncodedStringFromString(item.server.host)) : item.name
+            titleAttributedString.append(NSAttributedString(string: title, font: titleFont, textColor: item.theme.list.itemPrimaryTextColor))
+            if item.name.isEmpty && webProxyAddress == nil {
                 titleAttributedString.append(NSAttributedString(string: ":\(item.server.port)", font: titleFont, textColor: item.theme.list.itemSecondaryTextColor))
             }
             let statusAttributedString = NSAttributedString(string: item.label, font: statusFont, textColor: item.labelAccent ? item.theme.list.itemAccentColor : item.theme.list.itemSecondaryTextColor)
@@ -433,7 +436,8 @@ private final class ProxySettingsServerItemNode: ItemListRevealOptionsItemNode {
                     
                     strongSelf.activateArea.frame = CGRect(origin: CGPoint(x: leftInset + revealOffset + editingOffset, y: 0.0), size: CGSize(width: params.width - params.rightInset - 56.0 - (leftInset + revealOffset + editingOffset), height: layout.contentSize.height))
                     
-                    transition.updateAlpha(node: strongSelf.infoIconNode, alpha: item.editing.editing ? 0.0 : 1.0)
+                    let showInfo = !item.editing.editing && item.infoAction != nil
+                    transition.updateAlpha(node: strongSelf.infoIconNode, alpha: showInfo ? 1.0 : 0.0)
                     
                     if let checkImage = strongSelf.checkNode.image {
                         transition.updateFrame(node: strongSelf.checkNode, frame: CGRect(origin: CGPoint(x: params.leftInset + revealOffset + editingOffset + floor((50.0 - checkImage.size.width) / 2.0), y: floor((layout.contentSize.height - checkImage.size.height) / 2.0)), size: checkImage.size))
@@ -446,7 +450,8 @@ private final class ProxySettingsServerItemNode: ItemListRevealOptionsItemNode {
                         transition.updateFrame(node: strongSelf.infoIconNode, frame: CGRect(origin: CGPoint(x: revealOffset + params.width - params.rightInset - 55.0 + floor((55.0 - infoImage.size.width) / 2.0), y: floor((layout.contentSize.height - infoImage.size.height) / 2.0)), size: infoImage.size))
                     }
                     
-                    strongSelf.infoButtonNode.isUserInteractionEnabled = revealOffset.isZero && !item.editing.editing
+                    strongSelf.infoButtonNode.isUserInteractionEnabled = revealOffset.isZero && showInfo
+                    strongSelf.infoButtonNode.accessibilityElementsHidden = !showInfo
                     strongSelf.infoButtonNode.frame = CGRect(origin: CGPoint(x: params.width - params.rightInset - 55.0, y: 0.0), size: CGSize(width: 55.0, height: layout.contentSize.height))
                     
                     strongSelf.updateRevealOptionsHighlightedBackgroundFrame(strongSelf.highlightedBackgroundNode, frame: CGRect(origin: CGPoint(x: 0.0, y: -UIScreenPixel), size: CGSize(width: params.width, height: contentSize.height + UIScreenPixel + UIScreenPixel)), transition: transition)
@@ -478,7 +483,7 @@ private final class ProxySettingsServerItemNode: ItemListRevealOptionsItemNode {
     override func updateRevealOffset(offset: CGFloat, transition: ContainedViewLayoutTransition) {
         super.updateRevealOffset(offset: offset, transition: transition)
         
-        guard let params = self.layoutParams else {
+        guard let params = self.layoutParams, let item = self.item else {
             return
         }
         
@@ -509,7 +514,7 @@ private final class ProxySettingsServerItemNode: ItemListRevealOptionsItemNode {
         infoIconFrame.origin.x = offset + params.width - params.rightInset - 55.0 + floor((55.0 - infoIconFrame.width) / 2.0)
         transition.updateFrame(node: self.infoIconNode, frame: infoIconFrame)
 
-        self.infoButtonNode.isUserInteractionEnabled = offset.isZero
+        self.infoButtonNode.isUserInteractionEnabled = offset.isZero && !item.editing.editing && item.infoAction != nil
     }
 
     override func revealOptionsActiveStateUpdated(isActive: Bool, transition: ContainedViewLayoutTransition) {
@@ -547,6 +552,6 @@ private final class ProxySettingsServerItemNode: ItemListRevealOptionsItemNode {
     }
     
     @objc private func infoButtonPressed() {
-        self.item?.infoAction()
+        self.item?.infoAction?()
     }
 }

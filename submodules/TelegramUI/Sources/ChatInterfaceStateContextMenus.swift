@@ -50,6 +50,31 @@ private struct MessageContextMenuData {
     let messageActions: ChatAvailableMessageActions
 }
 
+private func canSaveFermionTimedMedia(_ message: EngineRawMessage, now: Int32) -> Bool {
+    guard message.id.namespace == Namespaces.Message.Cloud, message.id.peerId.namespace == Namespaces.Peer.CloudUser,
+          !message.isCopyProtected(), message.paidContent == nil,
+          let timer = message.autoclearAttribute, timer.timeout > 0, message.minAutoremoveOrClearTimeout != viewOnceTimeout else {
+        return false
+    }
+    if let start = timer.countdownBeginTime, start > 0 {
+        return autoremoveExpiryTimestamp(countdownBeginTime: start, timeout: timer.timeout) > now
+    }
+    return true
+}
+
+private func gallerySaveReference(_ message: EngineRawMessage) -> (reference: AnyMediaReference, isVideo: Bool)? {
+    let messageReference = MessageReference(message)
+    for media in message.effectiveMedia {
+        if let image = media as? TelegramMediaImage, largestImageRepresentation(image.representations) != nil {
+            return (ImageMediaReference.message(message: messageReference, media: image).abstract, false)
+        }
+        if let file = media as? TelegramMediaFile, file.isVideo, !file.isVideoSticker {
+            return (FileMediaReference.message(message: messageReference, media: file).abstract, true)
+        }
+    }
+    return nil
+}
+
 func canEditMessage(context: AccountContext, limitsConfiguration: EngineConfiguration.Limits, message: EngineRawMessage) -> Bool {
     return canEditMessage(accountPeerId: context.account.peerId, limitsConfiguration: limitsConfiguration, message: message)
 }
@@ -368,7 +393,7 @@ func updatedChatEditInterfaceMessageState(context: AccountContext, state: ChatPr
 
 private func ephemeralReplacementContextMenuItems(chatPresentationInterfaceState: ChatPresentationInterfaceState, context: AccountContext, message: EngineRawMessage, controllerInteraction: ChatControllerInteraction, interfaceInteraction: ChatPanelInterfaceInteraction) -> Signal<ContextController.Items, NoError> {
     let presentationData = context.sharedContext.currentPresentationData.with { $0 }
-    let isCopyProtected = chatPresentationInterfaceState.copyProtectionEnabled || message.isCopyProtected()
+    let isCopyProtected = (chatPresentationInterfaceState.copyProtectionEnabled || message.isCopyProtected()) && !message.fermionAllowsLocalCopy
     let replacementMessage = message.activeEphemeralReplacementMessage
 
     var richMessageInstantPage: InstantPage?
@@ -417,7 +442,7 @@ private func ephemeralReplacementContextMenuItems(chatPresentationInterfaceState
         actions.append(.separator)
         
         let hasCopyableContent = !message.text.isEmpty || richMessageInstantPage != nil || diceEmoji != nil || (resourceAvailable && imageResource != nil)
-        if hasCopyableContent && !isCopyProtected && !isExpired && !isPoll {
+        if FermionSettings.shared.value(.menuCopy), hasCopyableContent && !isCopyProtected && !isExpired && !isPoll {
             actions.append(.action(ContextMenuActionItem(text: chatPresentationInterfaceState.strings.Conversation_ContextMenuCopy, icon: { theme in
                 return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Copy"), color: theme.contextMenu.primaryColor)
             }, action: { _, f in
@@ -957,12 +982,34 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
         return (data, updatingMessageMedia, infoSummaryData, appConfig, isMessageRead, messageViewsPrivacyTips, availableReactions, translationSettings, loggingSettings, notificationSoundList, accountPeer)
     }
     
-    return dataSignal
+    let savedRevisions: Signal<Bool, NoError>
+    if FermionSettings.shared.value(.menuEditHistory), messages.count == 1, !isEmbeddedMode, !chatPresentationInterfaceState.copyProtectionEnabled, message.id.namespace == Namespaces.Message.Cloud,
+       !message.isSelfExpiring, !message.containsSecretMedia, !message.isCopyProtected() {
+        savedRevisions = FermionHistoryStore.shared.hasRevisions(account: context.account.peerId, message: message.id)
+    } else {
+        savedRevisions = .single(false)
+    }
+    return combineLatest(dataSignal, savedRevisions)
     |> deliverOnMainQueue
-    |> map { [context] data, updatingMessageMedia, infoSummaryData, appConfig, isMessageRead, messageViewsPrivacyTips, availableReactions, translationSettings, loggingSettings, notificationSoundList, accountPeer -> ContextController.Items in
+    |> map { [context] result, hasRevisions -> ContextController.Items in
+        let (data, updatingMessageMedia, infoSummaryData, appConfig, isMessageRead, _,
+             availableReactions, translationSettings, loggingSettings, notificationSoundList, accountPeer) = result
         let isPremium = accountPeer?.isPremium ?? false
 
         var actions: [ContextMenuItem] = []
+
+        let fermion = FermionSettings.shared
+        if fermion.value(.menuEditHistory), hasRevisions, let current = FermionHistoryStore.snapshot(message) {
+            let russian = chatPresentationInterfaceState.strings.baseLanguageCode == "ru"
+            actions.append(.action(ContextMenuActionItem(id: FermionKey<Bool>.menuEditHistory.name, text: russian ? "История правок" : "Edit history", icon: { theme in
+                generateTintedImage(image: UIImage(systemName: "clock.arrow.circlepath"), color: theme.actionSheet.primaryTextColor)
+            }, action: { _, finish in
+                finish(.dismissWithoutContent)
+                controllerInteraction.navigationController()?.pushViewController(
+                    fermionEditHistoryController(context: context, id: message.id, current: current, deleted: false)
+                )
+            })))
+        }
 
         if isSharedMediaPolls && messages.count == 1 {
             actions.append(.action(ContextMenuActionItem(text: chatPresentationInterfaceState.strings.SharedMedia_ViewInChat, icon: { theme in
@@ -1347,12 +1394,59 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
             }
         }
         
-        let isCopyProtected = chatPresentationInterfaceState.copyProtectionEnabled || message.isCopyProtected()
+        let isCopyProtected = (chatPresentationInterfaceState.copyProtectionEnabled || message.isCopyProtected()) && !message.fermionAllowsLocalCopy
+        if fermion.value(.menuAddFilter), messages.count == 1, !isEmbeddedMode, !isAction, !isExpired,
+           message.id.namespace == Namespaces.Message.Cloud, message.id.peerId != context.account.peerId,
+           message.flags.contains(.Incoming), !message.isSelfExpiring, !message.containsSecretMedia,
+           !chatPresentationInterfaceState.copyProtectionEnabled, !message.isCopyProtected() {
+            let keyword = message.text
+                .split(whereSeparator: \.isNewline).first.map { String($0.prefix(80)) } ?? ""
+            let pattern = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !pattern.isEmpty, pattern.utf16.count <= 256 {
+                let russian = chatPresentationInterfaceState.strings.baseLanguageCode == "ru"
+                var rule = FermionFilterRule()
+                rule.pattern = pattern
+                rule.peerId = String(message.id.peerId.id._internalGetInt64Value())
+                switch message.id.peerId.namespace {
+                case Namespaces.Peer.CloudChannel:
+                    if let channel = message.peers[message.id.peerId] as? TelegramChannel, case .group = channel.info {
+                        rule.scope = .group
+                    } else {
+                        rule.scope = .channel
+                    }
+                case Namespaces.Peer.CloudGroup:
+                    rule.scope = .group
+                default:
+                    rule.scope = .user
+                }
+                actions.append(.action(ContextMenuActionItem(id: FermionKey<Bool>.menuAddFilter.name, text: russian ? "Создать фильтр" : "Create filter", icon: { theme in
+                    generateTintedImage(image: UIImage(systemName: "line.3.horizontal.decrease"), color: theme.actionSheet.primaryTextColor)
+                }, action: { _, finish in
+                    finish(.dismissWithoutContent)
+                    controllerInteraction.navigationController()?.pushViewController(fermionFiltersController(context: context, editing: rule))
+                })))
+            }
+        }
+
+        if fermion.value(.menuScreenshot), messages.count == 1, !chatPresentationInterfaceState.copyProtectionEnabled, fermionCanCaptureMessage(message) {
+            let strings = chatPresentationInterfaceState.strings
+            actions.append(.action(ContextMenuActionItem(id: FermionKey<Bool>.menuScreenshot.name,
+                text: strings.baseLanguageCode == "ru" ? "Снимок сообщения" : "Message screenshot",
+                icon: { theme in
+                    generateTintedImage(image: UIImage(systemName: "camera"), color: theme.actionSheet.primaryTextColor)
+                },
+                action: { _, finish in
+                    finish(.default)
+                    (interfaceInteraction.chatController() as? ChatControllerImpl)?.openFermionMessageShot(messageId: message.id)
+                }
+            )))
+        }
+
         if !messageText.isEmpty || richMessageMarkdown != nil || (resourceAvailable && isImage) || diceEmoji != nil {
             if !isExpired {
                 if !isPoll {
-                    if !isCopyProtected {
-                        actions.append(.action(ContextMenuActionItem(text: chatPresentationInterfaceState.strings.Conversation_ContextMenuCopy, icon: { theme in
+                    if fermion.value(.menuCopy), !isCopyProtected {
+                        actions.append(.action(ContextMenuActionItem(id: FermionKey<Bool>.menuCopy.name, text: chatPresentationInterfaceState.strings.Conversation_ContextMenuCopy, icon: { theme in
                             return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Copy"), color: theme.actionSheet.primaryTextColor)
                         }, action: { _, f in
                             if let diceEmoji = diceEmoji {
@@ -1503,25 +1597,64 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
             }
         }
         
-        if resourceAvailable, !message.containsSecretMedia && !isCopyProtected {
-            var mediaReference: AnyMediaReference?
-            var isVideo = false
-            for media in message.effectiveMedia {
-                if let image = media as? TelegramMediaImage, let _ = largestImageRepresentation(image.representations) {
-                    mediaReference = ImageMediaReference.standalone(media: image).abstract
-                    break
-                } else if let file = media as? TelegramMediaFile, file.isVideo {
-                    mediaReference = FileMediaReference.standalone(media: file).abstract
-                    isVideo = true
-                    break
+        let canFetchForSave = message.fermionAllowsLocalCopy && (message.isCopyProtected() || chatPresentationInterfaceState.copyProtectionEnabled)
+        if fermion.value(.menuCopy), canFetchForSave, let image = message.effectiveMedia.first(where: { $0 is TelegramMediaImage }) as? TelegramMediaImage {
+            let russian = chatPresentationInterfaceState.strings.baseLanguageCode == "ru"
+            let reference = ImageMediaReference.message(message: MessageReference(message), media: image).abstract
+            actions.append(.action(ContextMenuActionItem(id: FermionKey<Bool>.menuCopy.name, text: russian ? "Копировать фото" : "Copy photo", icon: { theme in
+                generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Copy"), color: theme.actionSheet.primaryTextColor)
+            }, action: { _, finish in
+                let _ = (fetchMediaData(context: context, userLocation: .peer(message.id.peerId), mediaReference: reference)
+                |> mapToSignal { state, _ -> Signal<UIImage, NoError> in
+                    guard case let .data(data) = state, data.isComplete,
+                          let image = UIImage(contentsOfFile: data.path) else { return .complete() }
+                    return .single(image)
                 }
-            }
-            if let mediaReference = mediaReference {
-                actions.append(.action(ContextMenuActionItem(text: isVideo ? chatPresentationInterfaceState.strings.Gallery_SaveVideo : chatPresentationInterfaceState.strings.Gallery_SaveImage, icon: { theme in
+                |> take(1)
+                |> deliverOnMainQueue).startStandalone(next: { image in
+                    UIPasteboard.general.image = image
+                    controllerInteraction.displayUndo(.copy(text: chatPresentationInterfaceState.strings.Conversation_ImageCopied))
+                })
+                finish(.default)
+            })))
+        }
+        let canSaveTimedMedia = fermion.value(.saveTtlMedia) && !chatPresentationInterfaceState.myCopyProtectionEnabled
+            && canSaveFermionTimedMedia(message, now: Int32(context.account.network.context.globalTime()))
+        let canSaveRegularMedia = (resourceAvailable || canFetchForSave) && !message.isSelfExpiring && !message.containsSecretMedia
+        if fermion.value(.menuSave), !isExpired, !isCopyProtected, canSaveRegularMedia || canSaveTimedMedia {
+            if let (mediaReference, isVideo) = gallerySaveReference(message) {
+                actions.append(.action(ContextMenuActionItem(id: FermionKey<Bool>.menuSave.name, text: isVideo ? chatPresentationInterfaceState.strings.Gallery_SaveVideo : chatPresentationInterfaceState.strings.Gallery_SaveImage, icon: { theme in
                     return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Save"), color: theme.actionSheet.primaryTextColor)
                 }, action: { _, f in
-                    let _ = (saveToCameraRoll(context: context, userLocation: .peer(message.id.peerId), mediaReference: mediaReference)
-                             |> deliverOnMainQueue).startStandalone(completed: {
+                    let currentTimedReference: (() -> Signal<AnyMediaReference?, NoError>)?
+                    if canSaveTimedMedia {
+                        currentTimedReference = {
+                            return context.account.postbox.transaction { transaction -> AnyMediaReference? in
+                                guard fermion.value(.saveTtlMedia), let current = transaction.getMessage(message.id),
+                                      canSaveFermionTimedMedia(current, now: Int32(context.account.network.context.globalTime())),
+                                      let currentReference = gallerySaveReference(current)?.reference,
+                                      currentReference.media.id == mediaReference.media.id else {
+                                    return nil
+                                }
+                                if let settings = transaction.getPeerCachedData(peerId: message.id.peerId) as? CachedUserData,
+                                   settings.flags.contains(.copyProtectionEnabled) || settings.flags.contains(.myCopyProtectionEnabled) {
+                                    return nil
+                                }
+                                return currentReference
+                            }
+                        }
+                    } else {
+                        currentTimedReference = nil
+                    }
+                    let _ = ((currentTimedReference?() ?? .single(mediaReference))
+                             |> mapToSignal { reference -> Signal<Float, NoError> in
+                                 guard let reference else { return .complete() }
+                                 return saveToCameraRoll(context: context, userLocation: .peer(message.id.peerId), mediaReference: reference,
+                                     canWrite: currentTimedReference.map { check in { check() |> map { $0 != nil } } })
+                             }
+                             |> filter { $0 == 1.0 }
+                             |> take(1)
+                             |> deliverOnMainQueue).startStandalone(next: { _ in
                         Queue.mainQueue().after(0.2) {
                             let presentationData = context.sharedContext.currentPresentationData.with { $0 }
                             controllerInteraction.presentControllerInCurrent(UndoOverlayController(presentationData: presentationData, content: .mediaSaved(text: isVideo ? presentationData.strings.Gallery_VideoSaved : presentationData.strings.Gallery_ImageSaved), elevatedLayout: false, animateInAsReplacement: false, action: { _ in return true }), nil)
@@ -1550,8 +1683,8 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
         if !isCopyProtected {
             for media in message.effectiveMedia {
                 if let file = media as? TelegramMediaFile {
-                    if file.isMusic {
-                        actions.append(.action(ContextMenuActionItem(text: chatPresentationInterfaceState.strings.Conversation_SaveToFiles, icon: { theme in
+                    if fermion.value(.menuSave), !message.isSelfExpiring && (file.isMusic || (canFetchForSave && !file.isVideo && !file.isSticker)) {
+                        actions.append(.action(ContextMenuActionItem(id: FermionKey<Bool>.menuSave.name, text: chatPresentationInterfaceState.strings.Conversation_SaveToFiles, icon: { theme in
                             return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Save"), color: theme.actionSheet.primaryTextColor)
                         }, action: { _, f in
                             controllerInteraction.saveMediaToFiles(message.id)
@@ -1947,7 +2080,11 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
 
         if data.messageActions.options.contains(.forward) {
             if !isCopyProtected {
-                actions.append(.action(ContextMenuActionItem(text: chatPresentationInterfaceState.strings.Conversation_ContextMenuForward, icon: { theme in
+                let russian = chatPresentationInterfaceState.strings.baseLanguageCode == "ru"
+                let title = message.fermionForwardsAsCopy
+                    ? (russian ? "Отправить копию" : "Send a copy")
+                    : chatPresentationInterfaceState.strings.Conversation_ContextMenuForward
+                actions.append(.action(ContextMenuActionItem(text: title, icon: { theme in
                     return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Forward"), color: theme.actionSheet.primaryTextColor)
                 }, action: { _, f in
                     interfaceInteraction.forwardMessages(selectAll || isImage ? messages : [message])
@@ -2055,7 +2192,11 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
             })))
         }
 
-        if !isReplyThreadHead, (!data.messageActions.options.intersection([.deleteLocally, .deleteGlobally]).isEmpty || clearCacheAsDelete) {
+        let deleteOptions = data.messageActions.options.intersection([.deleteLocally, .deleteGlobally])
+        let onlyDeleteForMe = deleteOptions == [.deleteLocally] && !clearCacheAsDelete
+            && updatingMessageMedia[message.id] == nil && !message.flags.isSending && !message.isSelfExpiring
+        if !isReplyThreadHead, (!deleteOptions.isEmpty || clearCacheAsDelete),
+           !onlyDeleteForMe || fermion.value(.menuDeleteForMe) {
             var autoremoveDeadline: Int32?
             for attribute in message.attributes {
                 if let attribute = attribute as? AutoremoveTimeoutMessageAttribute {
@@ -2099,7 +2240,7 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
                     iconName = "Chat/Context Menu/DeletePaid"
                 }
                 
-                actions.append(.action(ContextMenuActionItem(text: title, textColor: .destructive, icon: { theme in
+                actions.append(.action(ContextMenuActionItem(id: onlyDeleteForMe ? FermionKey<Bool>.menuDeleteForMe.name : nil, text: title, textColor: .destructive, icon: { theme in
                     return generateTintedImage(image: UIImage(bundleImageName: iconName), color: theme.actionSheet.destructiveActionTextColor)
                 }, action: { controller, f in
                     if isEditing {
@@ -2479,6 +2620,18 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
             }
         }
         
+        // Preserve Telegram's sections, custom views and positions of all unrelated actions.
+        if !fermion.value(.menuOrder).isEmpty {
+            let order = fermion.messageActionOrder
+            var slots: [(index: Int, rank: Int)] = []
+            for (index, item) in actions.enumerated() {
+                if case let .action(action) = item, let name = action.id?.base as? String, let rank = order.firstIndex(of: name) {
+                    slots.append((index, rank))
+                }
+            }
+            let sorted = slots.sorted { ($0.rank, $0.index) < ($1.rank, $1.index) }.map { actions[$0.index] }
+            for (slot, item) in zip(slots, sorted) { actions[slot.index] = item }
+        }
         return ContextController.Items(content: .list(actions), tip: nil)
     }
 }
@@ -2610,11 +2763,11 @@ func chatAvailableMessageActionsImpl(engine: TelegramEngine, accountPeerId: Engi
                     }
                 }
                 
-                if message.isCopyProtected() || message.containsSecretMedia {
+                if (message.isCopyProtected() && !message.fermionForwardsAsCopy) || message.containsSecretMedia {
                     isCopyProtected = true
                 }
                 
-                if isPeerCopyProtected(message.id.peerId) == true {
+                if isPeerCopyProtected(message.id.peerId) == true && !message.fermionForwardsAsCopy {
                     isCopyProtected = true
                 }
                 
@@ -2732,7 +2885,7 @@ func chatAvailableMessageActionsImpl(engine: TelegramEngine, accountPeerId: Engi
                             }
                         }
                         if !message.containsSecretMedia && !isAction && !isShareProtected {
-                            if message.id.peerId.namespace != Namespaces.Peer.SecretChat && !message.isCopyProtected() {
+                            if message.id.peerId.namespace != Namespaces.Peer.SecretChat && (!message.isCopyProtected() || message.fermionForwardsAsCopy) {
                                 if !(message.flags.isSending || message.flags.contains(.Failed)) {
                                     optionsMap[id]!.insert(.forward)
                                 }
@@ -2748,7 +2901,7 @@ func chatAvailableMessageActionsImpl(engine: TelegramEngine, accountPeerId: Engi
                         }
                     } else if let group = peer as? TelegramGroup {
                         if message.id.peerId.namespace != Namespaces.Peer.SecretChat && !message.containsSecretMedia {
-                            if !isAction && !message.isCopyProtected() && !isShareProtected {
+                            if !isAction && (!message.isCopyProtected() || message.fermionForwardsAsCopy) && !isShareProtected {
                                 if !(message.flags.isSending || message.flags.contains(.Failed)) {
                                     optionsMap[id]!.insert(.forward)
                                 }

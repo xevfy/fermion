@@ -20,8 +20,10 @@ private final class ProxySettingsControllerArguments {
     let setServerWithRevealedOptions: (ProxyServerSettings?, ProxyServerSettings?) -> Void
     let toggleUseForCalls: (Bool) -> Void
     let shareProxyList: () -> Void
+    let refreshPing: () -> Void
+    let canOpenSubscription: Bool
     
-    init(toggleEnabled: @escaping (Bool) -> Void, addNewServer: @escaping () -> Void, activateServer: @escaping (ProxyServerSettings) -> Void, editServer: @escaping (ProxyServerSettings) -> Void, removeServer: @escaping (ProxyServerSettings) -> Void, setServerWithRevealedOptions: @escaping (ProxyServerSettings?, ProxyServerSettings?) -> Void, toggleUseForCalls: @escaping (Bool) -> Void, shareProxyList: @escaping () -> Void) {
+    init(toggleEnabled: @escaping (Bool) -> Void, addNewServer: @escaping () -> Void, activateServer: @escaping (ProxyServerSettings) -> Void, editServer: @escaping (ProxyServerSettings) -> Void, removeServer: @escaping (ProxyServerSettings) -> Void, setServerWithRevealedOptions: @escaping (ProxyServerSettings?, ProxyServerSettings?) -> Void, toggleUseForCalls: @escaping (Bool) -> Void, shareProxyList: @escaping () -> Void, refreshPing: @escaping () -> Void, canOpenSubscription: Bool) {
         self.toggleEnabled = toggleEnabled
         self.addNewServer = addNewServer
         self.activateServer = activateServer
@@ -30,6 +32,8 @@ private final class ProxySettingsControllerArguments {
         self.setServerWithRevealedOptions = setServerWithRevealedOptions
         self.toggleUseForCalls = toggleUseForCalls
         self.shareProxyList = shareProxyList
+        self.refreshPing = refreshPing
+        self.canOpenSubscription = canOpenSubscription
     }
 }
 
@@ -38,12 +42,6 @@ private enum ProxySettingsControllerSection: Int32 {
     case servers
     case share
     case calls
-}
-
-private enum ProxyServerAvailabilityStatus: Equatable {
-    case checking
-    case notAvailable
-    case available(Int32)
 }
 
 private struct DisplayProxyServerStatus: Equatable {
@@ -76,8 +74,9 @@ private enum ProxySettingsControllerEntry: ItemListNodeEntry {
     case enabled(PresentationTheme, String, Bool, Bool)
     case serversHeader(PresentationTheme, String)
     case addServer(PresentationTheme, String, Bool)
-    case server(Int, PresentationTheme, PresentationStrings, ProxyServerSettings, Bool, DisplayProxyServerStatus, ProxySettingsServerItemEditing, Bool)
+    case server(Int, PresentationTheme, PresentationStrings, ProxyServerSettings, Bool, DisplayProxyServerStatus, ProxySettingsServerItemEditing, Bool, FermionProxyMetadata)
     case shareProxyList(PresentationTheme, String)
+    case refreshPing(PresentationTheme, String)
     case useForCalls(PresentationTheme, String, Bool)
     case useForCallsInfo(PresentationTheme, String)
     
@@ -87,7 +86,7 @@ private enum ProxySettingsControllerEntry: ItemListNodeEntry {
                 return ProxySettingsControllerSection.enabled.rawValue
             case .serversHeader, .addServer, .server:
                 return ProxySettingsControllerSection.servers.rawValue
-            case .shareProxyList:
+            case .shareProxyList, .refreshPing:
                 return ProxySettingsControllerSection.share.rawValue
             case .useForCalls, .useForCallsInfo:
                 return ProxySettingsControllerSection.calls.rawValue
@@ -102,7 +101,7 @@ private enum ProxySettingsControllerEntry: ItemListNodeEntry {
                 return .index(1)
             case .addServer:
                 return .index(2)
-            case let .server(_, _, _, settings, _, _, _, _):
+            case let .server(_, _, _, settings, _, _, _, _, _):
                 return .server(settings.host, settings.port, settings.connection)
             case .shareProxyList:
                 return .index(3)
@@ -110,6 +109,8 @@ private enum ProxySettingsControllerEntry: ItemListNodeEntry {
                 return .index(4)
             case .useForCallsInfo:
                 return .index(5)
+            case .refreshPing:
+                return .index(6)
         }
     }
     
@@ -133,8 +134,8 @@ private enum ProxySettingsControllerEntry: ItemListNodeEntry {
                 } else {
                     return false
                 }
-            case let .server(lhsIndex, lhsTheme, lhsStrings, lhsSettings, lhsActive, lhsStatus, lhsEditing, lhsEnabled):
-                if case let .server(rhsIndex, rhsTheme, rhsStrings, rhsSettings, rhsActive, rhsStatus, rhsEditing, rhsEnabled) = rhs, lhsIndex == rhsIndex, lhsTheme === rhsTheme, lhsStrings === rhsStrings, lhsSettings == rhsSettings, lhsActive == rhsActive, lhsStatus == rhsStatus, lhsEditing == rhsEditing, lhsEnabled == rhsEnabled {
+            case let .server(lhsIndex, lhsTheme, lhsStrings, lhsSettings, lhsActive, lhsStatus, lhsEditing, lhsEnabled, lhsMetadata):
+                if case let .server(rhsIndex, rhsTheme, rhsStrings, rhsSettings, rhsActive, rhsStatus, rhsEditing, rhsEnabled, rhsMetadata) = rhs, lhsIndex == rhsIndex, lhsTheme === rhsTheme, lhsStrings === rhsStrings, lhsSettings == rhsSettings, lhsActive == rhsActive, lhsStatus == rhsStatus, lhsEditing == rhsEditing, lhsEnabled == rhsEnabled, lhsMetadata == rhsMetadata {
                     return true
                 } else {
                     return false
@@ -145,6 +146,11 @@ private enum ProxySettingsControllerEntry: ItemListNodeEntry {
                 } else {
                     return false
                 }
+            case let .refreshPing(lhsTheme, lhsText):
+                if case let .refreshPing(rhsTheme, rhsText) = rhs {
+                    return lhsTheme === rhsTheme && lhsText == rhsText
+                }
+                return false
             case let .useForCalls(lhsTheme, lhsText, lhsValue):
                 if case let .useForCalls(rhsTheme, rhsText, rhsValue) = rhs, lhsTheme === rhsTheme, lhsText == rhsText, lhsValue == rhsValue {
                     return true
@@ -183,25 +189,32 @@ private enum ProxySettingsControllerEntry: ItemListNodeEntry {
                     default:
                         return true
                 }
-            case let .server(lhsIndex, _, _, _, _, _, _, _):
+            case let .server(lhsIndex, _, _, _, _, _, _, _, _):
                 switch rhs {
                     case .enabled, .serversHeader, .addServer:
                         return false
-                    case let .server(rhsIndex, _, _, _, _, _, _, _):
+                    case let .server(rhsIndex, _, _, _, _, _, _, _, _):
                         return lhsIndex < rhsIndex
+                    default:
+                        return true
+                }
+            case .refreshPing:
+                switch rhs {
+                    case .enabled, .serversHeader, .addServer, .server, .refreshPing:
+                        return false
                     default:
                         return true
                 }
             case .shareProxyList:
                 switch rhs {
-                    case .enabled, .serversHeader, .addServer, .server, .shareProxyList:
+                    case .enabled, .serversHeader, .addServer, .server, .refreshPing, .shareProxyList:
                         return false
                     default:
                         return true
-            }
+                }
             case .useForCalls:
                 switch rhs {
-                    case .enabled, .serversHeader, .addServer, .server, .shareProxyList, .useForCalls:
+                    case .enabled, .serversHeader, .addServer, .server, .refreshPing, .shareProxyList, .useForCalls:
                         return false
                     default:
                         return true
@@ -228,12 +241,13 @@ private enum ProxySettingsControllerEntry: ItemListNodeEntry {
                 return ProxySettingsActionItem(presentationData: presentationData, systemStyle: .glass, title: text, icon: .add, sectionId: self.section, editing: false, action: {
                     arguments.addNewServer()
                 })
-            case let .server(_, theme, strings, settings, active, status, editing, enabled):
-                return ProxySettingsServerItem(theme: theme, strings: strings, systemStyle: .glass, server: settings, activity: status.activity, active: active, color: enabled ? .accent : .secondary, label: status.text, labelAccent: status.textActive, editing: editing, sectionId: self.section, action: {
-                    arguments.activateServer(settings)
-                }, infoAction: {
+            case let .server(_, theme, strings, settings, active, status, editing, enabled, metadata):
+                let info: (() -> Void)? = (!FermionSubscriptionTunnel.isManaged(settings) || arguments.canOpenSubscription) ? {
                     arguments.editServer(settings)
-                }, setServerWithRevealedOptions: { lhs, rhs in
+                } : nil
+                return ProxySettingsServerItem(theme: theme, strings: strings, systemStyle: .glass, server: settings, name: metadata.name, activity: status.activity, active: active, color: enabled ? .accent : .secondary, label: status.text, labelAccent: status.textActive, editing: editing, sectionId: self.section, action: {
+                    arguments.activateServer(settings)
+                }, infoAction: info, setServerWithRevealedOptions: { lhs, rhs in
                     arguments.setServerWithRevealedOptions(lhs, rhs)
                 }, removeServer: { _ in
                     arguments.removeServer(settings)
@@ -242,6 +256,9 @@ private enum ProxySettingsControllerEntry: ItemListNodeEntry {
                 return ProxySettingsActionItem(presentationData: presentationData, systemStyle: .glass, title: text, sectionId: self.section, editing: false, action: {
                     arguments.shareProxyList()
                 }, tag: ProxySettingsEntryTag.shareList)
+            case let .refreshPing(_, text):
+                return ProxySettingsActionItem(presentationData: presentationData, systemStyle: .glass, title: text, sectionId: self.section,
+                    editing: false, action: arguments.refreshPing)
             case let .useForCalls(_, text, value):
                 return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: text, value: value, enableInteractiveChanges: true, enabled: true, sectionId: self.section, style: .blocks, updated: { value in
                     arguments.toggleUseForCalls(value)
@@ -252,76 +269,88 @@ private enum ProxySettingsControllerEntry: ItemListNodeEntry {
     }
 }
 
-private func proxySettingsControllerEntries(theme: PresentationTheme, strings: PresentationStrings, state: ProxySettingsControllerState, proxySettings: ProxySettings, statuses: [ProxyServerSettings: ProxyServerStatus], connectionStatus: ConnectionStatus) -> [ProxySettingsControllerEntry] {
-    var entries: [ProxySettingsControllerEntry] = []
+private struct ProxySettingsList {
+    let settings: ProxySettings
+    let servers: [(server: ProxyServerSettings, metadata: FermionProxyMetadata)]
+}
 
-    entries.append(.enabled(theme, strings.ChatSettings_ConnectionType_UseProxy, proxySettings.enabled, proxySettings.servers.isEmpty))
-    entries.append(.serversHeader(theme, strings.SocksProxySetup_SavedProxies))
-    entries.append(.addServer(theme, strings.SocksProxySetup_AddProxy, state.editing))
-    var index = 0
-    var existingServers = Set<ProxyServerSettings>()
-    for server in proxySettings.servers {
-        if !existingServers.insert(server).inserted {
-            continue
-        }
-        let status: ProxyServerStatus = statuses[server] ?? .checking
-        let displayStatus: DisplayProxyServerStatus
-        if proxySettings.enabled && server == proxySettings.activeServer {
-            switch connectionStatus {
-                case .waitingForNetwork:
-                    displayStatus = DisplayProxyServerStatus(activity: true, text: strings.State_WaitingForNetwork.lowercased(), textActive: false)
-                case .connecting, .updating:
-                    displayStatus = DisplayProxyServerStatus(activity: true, text: strings.SocksProxySetup_ProxyStatusConnecting, textActive: false)
-                case .online:
-                    var text = strings.SocksProxySetup_ProxyStatusConnected
-                    if case let .available(rtt) = status {
-                        let pingTime: Int = Int(rtt * 1000.0)
-                        text = text + ", \(strings.SocksProxySetup_ProxyStatusPing("\(pingTime)").string)"
-                    }
-                    displayStatus = DisplayProxyServerStatus(activity: false, text: text, textActive: true)
-            }
-        } else if case .web = server.connection {
-            // ProxyServersStatuses never pings WEB servers, so consulting `status` here
-            // would leave the row reading "checking..." forever. Composed the same way as the
-            // active row below, which appends its ping to the type the same way.
-            displayStatus = DisplayProxyServerStatus(activity: false, text: "\(strings.SocksProxySetup_ProxyWeb), \(strings.SocksProxySetup_ProxyStatusNotTested)", textActive: false)
-        } else {
-            var text: String
-            switch server.connection {
-                case .socks5:
-                    text = strings.ChatSettings_ConnectionType_UseSocks5
-                case .mtp:
-                    text = strings.SocksProxySetup_ProxyTelegram
-                case .web:
-                    // Unreachable - the branch above catches every WEB server - but naming it
-                    // MTProto here would be wrong if that ordering ever changed.
-                    text = strings.SocksProxySetup_ProxyWeb
-            }
-            switch status {
-                case .notAvailable:
-                    text = text + ", " + strings.SocksProxySetup_ProxyStatusUnavailable
-                    displayStatus = DisplayProxyServerStatus(activity: false, text: text, textActive: false)
-                case .checking:
-                    text = text + ", " + strings.SocksProxySetup_ProxyStatusChecking
-                    displayStatus = DisplayProxyServerStatus(activity: false, text: text, textActive: false)
-                case let .available(rtt):
-                    let pingTime: Int = Int(rtt * 1000.0)
-                    text = text + ", \(strings.SocksProxySetup_ProxyStatusPing("\(pingTime)").string)"
-                    displayStatus = DisplayProxyServerStatus(activity: false, text: text, textActive: false)
-            }
-        }
-        entries.append(.server(index, theme, strings, server, server == proxySettings.activeServer, displayStatus, ProxySettingsServerItemEditing(editable: true, editing: state.editing, revealed: state.revealedServer == server), proxySettings.enabled))
-        index += 1
+private func canMeasureProxy(_ server: ProxyServerSettings, settings: ProxySettings) -> Bool {
+    if case .web = server.connection { return false }
+    return !FermionSubscriptionTunnel.isManaged(server) || server == settings.effectiveActiveServer
+}
+
+private func displayProxyStatus(strings: PresentationStrings, server: ProxyServerSettings, settings: ProxySettings,
+                                status: ProxyServerStatus, connectionStatus: ConnectionStatus) -> DisplayProxyServerStatus {
+    let ping: String?
+    if case let .available(seconds) = status, seconds.isFinite, (0.0 ... 120.0).contains(seconds) {
+        ping = strings.SocksProxySetup_ProxyStatusPing(String(Int((seconds * 1_000).rounded()))).string
+    } else {
+        ping = nil
     }
-    if !existingServers.isEmpty {
+    if server == settings.effectiveActiveServer {
+        switch connectionStatus {
+        case .waitingForNetwork:
+            return DisplayProxyServerStatus(activity: true, text: strings.State_WaitingForNetwork.lowercased(), textActive: false)
+        case .connecting, .updating:
+            return DisplayProxyServerStatus(activity: true, text: strings.SocksProxySetup_ProxyStatusConnecting, textActive: false)
+        case .online:
+            let text = [strings.SocksProxySetup_ProxyStatusConnected, ping].compactMap { $0 }.joined(separator: " · ")
+            return DisplayProxyServerStatus(activity: false, text: text, textActive: true)
+        }
+    }
+    let text: String
+    if !canMeasureProxy(server, settings: settings) {
+        text = strings.SocksProxySetup_ProxyStatusNotTested
+    } else if status == .checking {
+        text = strings.SocksProxySetup_ProxyStatusChecking
+    } else {
+        text = ping ?? strings.SocksProxySetup_ProxyStatusUnavailable
+    }
+    return DisplayProxyServerStatus(activity: false, text: text, textActive: false)
+}
+
+private func proxySettingsControllerEntries(theme: PresentationTheme, strings: PresentationStrings, state: ProxySettingsControllerState,
+                                             list: ProxySettingsList, statuses: [ProxyServerSettings: ProxyServerStatus],
+                                             connectionStatus: ConnectionStatus) -> [ProxySettingsControllerEntry] {
+    let settings = list.settings
+    let russian = strings.baseLanguageCode == "ru"
+    var entries: [ProxySettingsControllerEntry] = [
+        .enabled(theme, strings.ChatSettings_ConnectionType_UseProxy, settings.enabled, settings.servers.isEmpty),
+        .serversHeader(theme, strings.SocksProxySetup_SavedProxies),
+        .addServer(theme, strings.SocksProxySetup_AddProxy, state.editing)
+    ]
+    for (index, entry) in list.servers.enumerated() {
+        let server = entry.server
+        let managed = FermionSubscriptionTunnel.isManaged(server)
+        var metadata = entry.metadata
+        if managed {
+            metadata.name = russian ? "Прокси подписки" : "Subscription proxy"
+        }
+        let status = displayProxyStatus(strings: strings, server: server, settings: settings,
+            status: statuses[server] ?? .checking, connectionStatus: connectionStatus)
+        let type: String
+        switch server.connection {
+        case .socks5: type = strings.SocksProxySetup_ProxySocks5
+        case .mtp: type = strings.SocksProxySetup_ProxyTelegram
+        case .web: type = strings.SocksProxySetup_ProxyWeb
+        }
+        let pinned = metadata.pinned ? (russian ? "Закреплён" : "Pinned") : nil
+        let endpoint = managed || metadata.name.isEmpty ? nil : (server.webProxyAddress ?? "\(server.host):\(server.port)")
+        let text = [metadata.region, pinned, managed ? nil : type, status.text, endpoint].compactMap { $0 }.joined(separator: " · ")
+        let display = DisplayProxyServerStatus(activity: status.activity, text: text, textActive: status.textActive)
+        let editing = ProxySettingsServerItemEditing(editable: true, editing: state.editing, revealed: state.revealedServer == server)
+        entries.append(.server(index, theme, strings, server, server == settings.activeServer, display, editing, settings.enabled, metadata))
+    }
+    if settings.servers.contains(where: { canMeasureProxy($0, settings: settings) }) {
+        entries.append(.refreshPing(theme, russian ? "Обновить пинг" : "Refresh ping"))
+    }
+    if settings.servers.contains(where: { !FermionSubscriptionTunnel.isManaged($0) }) {
         entries.append(.shareProxyList(theme, strings.SocksProxySetup_ShareProxyList))
     }
-    
-    if let activeServer = proxySettings.activeServer, case .socks5 = activeServer.connection {
-        entries.append(.useForCalls(theme, strings.SocksProxySetup_UseForCalls, proxySettings.useForCalls))
+    if let activeServer = settings.activeServer, case .socks5 = activeServer.connection {
+        entries.append(.useForCalls(theme, strings.SocksProxySetup_UseForCalls, settings.useForCalls))
         entries.append(.useForCallsInfo(theme, strings.SocksProxySetup_UseForCallsHelp))
     }
-    
     return entries
 }
 
@@ -368,6 +397,9 @@ public func proxySettingsController(accountManager: AccountManager<TelegramAccou
     }
     
     var shareProxyListImpl: (() -> Void)?
+    let pingGeneration = ValuePromise<Int>(0, ignoreRepeated: true)
+    var pingRefreshCount = 0
+    var lastPingRefresh = -Double.infinity
     
     let arguments = ProxySettingsControllerArguments(toggleEnabled: { value in
         let _ = updateProxySettingsInteractively(accountManager: accountManager, { current in
@@ -379,29 +411,33 @@ public func proxySettingsController(accountManager: AccountManager<TelegramAccou
         pushControllerImpl?(proxyServerSettingsController(sharedContext: sharedContext, presentationData: presentationData, updatedPresentationData: updatedPresentationData, accountManager: accountManager, network: network, currentSettings: nil))
     }, activateServer: { server in
         let _ = updateProxySettingsInteractively(accountManager: accountManager, { current in
+            guard current.servers.contains(server) else { return current }
             var current = current
-            if current.activeServer != server {
-                if let _ = current.servers.firstIndex(of: server) {
-                    current.activeServer = server
-                    current.enabled = true
-                }
-            }
+            current.activeServer = server
+            current.enabled = true
             return current
         }).start()
     }, editServer: { server in
-        pushControllerImpl?(proxyServerSettingsController(sharedContext: sharedContext, presentationData: presentationData, updatedPresentationData: updatedPresentationData, accountManager: accountManager, network: network, currentSettings: server))
+        if FermionSubscriptionTunnel.isManaged(server) {
+            if let context { pushControllerImpl?(fermionProxySubscriptionController(context: context)) }
+        } else {
+            pushControllerImpl?(proxyServerSettingsController(sharedContext: sharedContext, presentationData: presentationData, updatedPresentationData: updatedPresentationData, accountManager: accountManager, network: network, currentSettings: server))
+        }
     }, removeServer: { server in
-        let _ = updateProxySettingsInteractively(accountManager: accountManager, { current in
-            var current = current
-            if let index = current.servers.firstIndex(of: server) {
-                current.servers.remove(at: index)
+        let _ = accountManager.transaction { transaction in
+            _ = updateProxySettingsInteractively(transaction: transaction, { current in
+                var current = current
+                current.servers.removeAll { $0 == server }
                 if current.activeServer == server {
                     current.activeServer = nil
                     current.enabled = false
                 }
+                return current
+            })
+            FermionProxyListMetadata.update(transaction: transaction) { metadata in
+                metadata[server] = FermionProxyMetadata()
             }
-            return current
-        }).start()
+        }.start()
     }, setServerWithRevealedOptions: { server, fromServer in
         updateState { state in
             var state = state
@@ -418,25 +454,33 @@ public func proxySettingsController(accountManager: AccountManager<TelegramAccou
         }).start()
     }, shareProxyList: {
        shareProxyListImpl?()
-    })
+    }, refreshPing: {
+        let now = CACurrentMediaTime()
+        guard now - lastPingRefresh >= 2.0 else { return }
+        lastPingRefresh = now
+        pingRefreshCount += 1
+        pingGeneration.set(pingRefreshCount)
+    }, canOpenSubscription: context != nil)
     
-    let proxySettings = Promise<ProxySettings>()
-    proxySettings.set(accountManager.sharedData(keys: [SharedDataKeys.proxySettings])
-    |> map { sharedData -> ProxySettings in
-        if let value = sharedData.entries[SharedDataKeys.proxySettings]?.get(ProxySettings.self) {
-            return value
-        } else {
-            return ProxySettings.defaultSettings
-        }
+    let proxyList = Promise<ProxySettingsList>()
+    proxyList.set(accountManager.sharedData(keys: [SharedDataKeys.proxySettings, FermionProxyListMetadata.key])
+    |> map { sharedData in
+        let settings = sharedData.entries[SharedDataKeys.proxySettings]?.get(ProxySettings.self) ?? .defaultSettings
+        let metadata = sharedData.entries[FermionProxyListMetadata.key]?.get(FermionProxyListMetadata.self) ?? FermionProxyListMetadata()
+        return ProxySettingsList(settings: settings, servers: metadata.ordered(settings.servers))
     })
-    
-    let statusesContext = ProxyServersStatuses(network: network, servers: proxySettings.get()
-    |> map { proxySettings -> [ProxyServerSettings] in
-        return proxySettings.servers
-    })
-    
-    let signal = combineLatest(updatedPresentationData, statePromise.get(), proxySettings.get(), statusesContext.statuses(), network.connectionStatus)
-    |> map { presentationData, state, proxySettings, statuses, connectionStatus -> (ItemListControllerState, (ItemListNodeState, Any)) in
+
+    let pingServers = proxyList.get()
+    |> map { list in list.settings.servers.filter { canMeasureProxy($0, settings: list.settings) } }
+    |> distinctUntilChanged
+    let statuses = pingGeneration.get()
+    |> mapToSignal { _ in
+        let probe = ProxyServersStatuses(network: network, servers: pingServers)
+        return .single([:]) |> then(probe.statuses())
+    }
+
+    let signal = combineLatest(updatedPresentationData, statePromise.get(), proxyList.get(), statuses, network.connectionStatus)
+    |> map { presentationData, state, proxyList, statuses, connectionStatus -> (ItemListControllerState, (ItemListNodeState, Any)) in
         var presentationData = presentationData
         let updatedTheme = presentationData.theme.withModalBlocksBackground()
         presentationData = presentationData.withUpdated(theme: updatedTheme)
@@ -449,7 +493,7 @@ public func proxySettingsController(accountManager: AccountManager<TelegramAccou
         }
         
         let rightNavigationButton: ItemListNavigationButton?
-        if proxySettings.servers.isEmpty {
+        if proxyList.settings.servers.isEmpty {
             rightNavigationButton = nil
         } else if state.editing {
             rightNavigationButton = ItemListNavigationButton(content: .icon(.done), style: .bold, enabled: true, action: {
@@ -470,7 +514,7 @@ public func proxySettingsController(accountManager: AccountManager<TelegramAccou
         }
         
         let controllerState = ItemListControllerState(presentationData: ItemListPresentationData(presentationData), title: .text(presentationData.strings.SocksProxySetup_Title), leftNavigationButton: leftNavigationButton, rightNavigationButton: rightNavigationButton, backNavigationButton: ItemListBackButton(title: presentationData.strings.Common_Back))
-        let listState = ItemListNodeState(presentationData: ItemListPresentationData(presentationData), entries: proxySettingsControllerEntries(theme: presentationData.theme, strings: presentationData.strings, state: state, proxySettings: proxySettings, statuses: statuses, connectionStatus: connectionStatus), style: .blocks, ensureVisibleItemTag: focusOnItemTag)
+        let listState = ItemListNodeState(presentationData: ItemListPresentationData(presentationData), entries: proxySettingsControllerEntries(theme: presentationData.theme, strings: presentationData.strings, state: state, list: proxyList, statuses: statuses, connectionStatus: connectionStatus), style: .blocks, ensureVisibleItemTag: focusOnItemTag)
         
         return (controllerState, (listState, arguments))
     }
@@ -484,8 +528,9 @@ public func proxySettingsController(accountManager: AccountManager<TelegramAccou
         controller?.dismiss()
     }
     controller.setReorderEntry({ (fromIndex: Int, toIndex: Int, entries: [ProxySettingsControllerEntry]) -> Signal<Bool, NoError> in
+        guard entries.indices.contains(fromIndex), toIndex >= 0, fromIndex != toIndex else { return .single(false) }
         let fromEntry = entries[fromIndex]
-        guard case let .server(_, _, _, fromServer, _, _, _, _) = fromEntry else {
+        guard case let .server(_, _, _, fromServer, _, _, _, _, fromMetadata) = fromEntry else {
             return .single(false)
         }
         var referenceServer: ProxyServerSettings?
@@ -493,7 +538,8 @@ public func proxySettingsController(accountManager: AccountManager<TelegramAccou
         var afterAll = false
         if toIndex < entries.count {
             switch entries[toIndex] {
-                case let .server(_, _, _, toServer, _, _, _, _):
+                case let .server(_, _, _, toServer, _, _, _, _, toMetadata):
+                    guard fromMetadata.pinned == toMetadata.pinned else { return .single(false) }
                     referenceServer = toServer
                 default:
                     if entries[toIndex] < fromEntry {
@@ -507,10 +553,9 @@ public func proxySettingsController(accountManager: AccountManager<TelegramAccou
         }
 
         return updateProxySettingsInteractively(accountManager: accountManager, { current in
+            guard let index = current.servers.firstIndex(of: fromServer) else { return current }
             var current = current
-            if let index = current.servers.firstIndex(of: fromServer) {
-                current.servers.remove(at: index)
-            }
+            current.servers.remove(at: index)
             if let referenceServer = referenceServer {
                 var inserted = false
                 for i in 0 ..< current.servers.count {
@@ -540,11 +585,11 @@ public func proxySettingsController(accountManager: AccountManager<TelegramAccou
         guard let context = context, let strongController = controller else {
             return
         }
-        let _ = (proxySettings.get()
+        let _ = (proxyList.get()
             |> take(1)
-            |> deliverOnMainQueue).start(next: { settings in
+            |> deliverOnMainQueue).start(next: { list in
                 var result = ""
-                for server in settings.servers {
+                for server in list.settings.servers where !FermionSubscriptionTunnel.isManaged(server) {
                     var string: String
                     switch server.connection {
                     case let .mtp(secret):

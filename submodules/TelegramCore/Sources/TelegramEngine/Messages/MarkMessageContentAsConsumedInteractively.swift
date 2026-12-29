@@ -6,6 +6,10 @@ import SwiftSignalKit
 func _internal_markMessageContentAsConsumedInteractively(postbox: Postbox, messageId: MessageId) -> Signal<Void, NoError> {
     return postbox.transaction { transaction -> Void in
         if let message = transaction.getMessage(messageId), message.flags.contains(.Incoming) {
+            // Preserve the original consumption and countdown path for expiring media.
+            if FermionSettings.shared.suppressMessageReads && !message.isSelfExpiring {
+                return
+            }
             var updateMessage = false
             var updatedAttributes = message.attributes
             

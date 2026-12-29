@@ -1,0 +1,9 @@
+load("@build_bazel_rules_apple//apple:apple.bzl", "apple_static_xcframework_import")
+
+apple_static_xcframework_import(
+    name = "LibXray",
+    xcframework_imports = glob(["LibXray.xcframework/**"]),
+    sdk_dylibs = ["resolv"],
+    sdk_frameworks = ["CoreFoundation", "Security"],
+    visibility = ["//visibility:public"],
+)

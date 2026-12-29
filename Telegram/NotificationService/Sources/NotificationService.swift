@@ -789,6 +789,7 @@ private final class NotificationServiceHandler {
         let languagesCategory = "ios"
 
         let appGroupName = "group.\(baseAppBundleId)"
+        let fastMessageNotifications = FermionSettings.prefersFastMessageNotifications(appGroup: appGroupName)
         try! PasscodeEnvironment.shared.configure(PasscodeConfiguration(appGroupIdentifier: appGroupName, processRole: .appExtension))
         let maybeAppGroupUrl = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName)
 
@@ -1538,7 +1539,7 @@ private final class NotificationServiceHandler {
                                 let remainingBudget: () -> Double = {
                                     return max(0.5, connectionDeadline - CFAbsoluteTimeGetCurrent())
                                 }
-                                let pollBudget: Double = 15.0
+                                let pollBudget = fastMessageNotifications ? 3.0 : 15.0
                                 let pollCompleted = Atomic<Bool>(value: false)
                                 let connectionGaveUp = Atomic<Bool>(value: false)
 
@@ -1878,7 +1879,7 @@ private final class NotificationServiceHandler {
 
                                         // Each fetch gets at most 10 s, and never more than is left before
                                         // the deadline.
-                                        let fetchBudget = min(10.0, remainingBudget())
+                                        let fetchBudget = min(fastMessageNotifications ? 1.0 : 10.0, remainingBudget())
 
                                         Logger.shared.log("NotificationService \(episode)", "Will fetch media")
                                         let _ = (combineLatest(queue: queue,

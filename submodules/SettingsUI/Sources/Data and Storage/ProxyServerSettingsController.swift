@@ -29,6 +29,7 @@ private enum ProxySettingsSection: Int32 {
     case mode
     case connection
     case credentials
+    case display
     case share
 }
 
@@ -48,6 +49,10 @@ private enum ProxySettingsEntry: ItemListNodeEntry {
     case credentialsUsername(PresentationTheme, PresentationStrings, String, String)
     case credentialsPassword(PresentationTheme, PresentationStrings, String, String)
     case credentialsSecret(PresentationTheme, PresentationStrings, String, String)
+
+    case displayName(PresentationTheme, String, String)
+    case region(PresentationTheme, String, String)
+    case pin(PresentationTheme, String, Bool)
     
     case share(PresentationTheme, String, Bool)
     
@@ -61,6 +66,8 @@ private enum ProxySettingsEntry: ItemListNodeEntry {
                 return ProxySettingsSection.connection.rawValue
             case .credentialsHeader, .credentialsUsername, .credentialsPassword, .credentialsSecret:
                 return ProxySettingsSection.credentials.rawValue
+            case .displayName, .region, .pin:
+                return ProxySettingsSection.display.rawValue
             case .share:
                 return ProxySettingsSection.share.rawValue
         }
@@ -92,8 +99,14 @@ private enum ProxySettingsEntry: ItemListNodeEntry {
                 return 10
             case .credentialsSecret:
                 return 11
-            case .share:
+            case .displayName:
+                return 12
+            case .region:
                 return 13
+            case .pin:
+                return 14
+            case .share:
+                return 15
         }
     }
     
@@ -172,6 +185,33 @@ private enum ProxySettingsEntry: ItemListNodeEntry {
                         return state
                     }
                 }, action: {})
+            case let .displayName(_, placeholder, name):
+                return ItemListSingleLineInputItem(presentationData: presentationData, systemStyle: .glass, title: NSAttributedString(),
+                    text: name, placeholder: placeholder, maxLength: 64, sectionId: section, textUpdated: { value in
+                        arguments.updateState { state in
+                            var state = state
+                            state.displayName = value
+                            return state
+                        }
+                    }, action: {})
+            case let .region(_, placeholder, region):
+                return ItemListSingleLineInputItem(presentationData: presentationData, systemStyle: .glass, title: NSAttributedString(),
+                    text: region, placeholder: placeholder, maxLength: 2, sectionId: section, textUpdated: { value in
+                        arguments.updateState { state in
+                            var state = state
+                            state.region = value
+                            return state
+                        }
+                    }, action: {})
+            case let .pin(_, title, pinned):
+                return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: title, value: pinned, sectionId: section,
+                    style: .blocks, updated: { value in
+                        arguments.updateState { state in
+                            var state = state
+                            state.pinned = value
+                            return state
+                        }
+                    })
             case let .share(_, text, enabled):
                 return ItemListActionItem(presentationData: presentationData, systemStyle: .glass, title: text, kind: enabled ? .generic : .disabled, alignment: .natural, sectionId: self.section, style: .blocks, action: {
                     arguments.share()
@@ -206,6 +246,9 @@ struct ProxyServerSettingsControllerState: Equatable {
     var username: String
     var password: String
     var secret: String
+    var displayName: String? = nil
+    var region: String? = nil
+    var pinned: Bool? = nil
     
     /// Switching away from `.web` must drop the base path from the shared server field.
     /// Only a WEB address is `host/base-path`; SOCKS5 and MTProxy take a bare host, and
@@ -252,7 +295,7 @@ struct ProxyServerSettingsControllerState: Equatable {
     }
 }
 
-private func proxyServerSettingsControllerEntries(presentationData: PresentationData, state: ProxyServerSettingsControllerState, pasteboardSettings: ProxyServerSettings?) -> [ProxySettingsEntry] {
+private func proxyServerSettingsControllerEntries(presentationData: PresentationData, state: ProxyServerSettingsControllerState, pasteboardSettings: ProxyServerSettings?, metadata: FermionProxyMetadata) -> [ProxySettingsEntry] {
     var entries: [ProxySettingsEntry] = []
     
     if let _ = pasteboardSettings {
@@ -284,6 +327,10 @@ private func proxyServerSettingsControllerEntries(presentationData: Presentation
             entries.append(.credentialsSecret(presentationData.theme, presentationData.strings, presentationData.strings.SocksProxySetup_SecretPlaceholder, state.secret))
     }
     
+    let russian = presentationData.strings.baseLanguageCode == "ru"
+    entries.append(.displayName(presentationData.theme, russian ? "Название прокси" : "Proxy name", state.displayName ?? metadata.name))
+    entries.append(.region(presentationData.theme, russian ? "Регион (например, DE)" : "Region (e.g. DE)", state.region ?? metadata.region ?? ""))
+    entries.append(.pin(presentationData.theme, russian ? "Закрепить в списке" : "Pin in list", state.pinned ?? metadata.pinned))
     entries.append(.share(presentationData.theme, presentationData.strings.Conversation_ContextMenuShare, state.isComplete))
     
     return entries
@@ -393,9 +440,17 @@ func proxyServerSettingsController(sharedContext: SharedAccountContext, context:
         }
     })
     
-    let signal = combineLatest(updatedPresentationData, statePromise.get())
+    let metadata: Signal<FermionProxyMetadata, NoError>
+    if let currentSettings {
+        metadata = accountManager.sharedData(keys: [FermionProxyListMetadata.key])
+        |> map { ($0.entries[FermionProxyListMetadata.key]?.get(FermionProxyListMetadata.self) ?? FermionProxyListMetadata())[currentSettings] }
+        |> distinctUntilChanged
+    } else {
+        metadata = .single(FermionProxyMetadata())
+    }
+    let signal = combineLatest(updatedPresentationData, statePromise.get(), metadata)
     |> deliverOnMainQueue
-    |> map { presentationData, state -> (ItemListControllerState, (ItemListNodeState, Any)) in
+    |> map { presentationData, state, metadata -> (ItemListControllerState, (ItemListNodeState, Any)) in
         var presentationData = presentationData
         let updatedTheme = presentationData.theme.withModalBlocksBackground()
         presentationData = presentationData.withUpdated(theme: updatedTheme)
@@ -405,33 +460,46 @@ func proxyServerSettingsController(sharedContext: SharedAccountContext, context:
         })
         let rightNavigationButton = ItemListNavigationButton(content: .icon(.done), style: .bold, enabled: state.isComplete, action: {
             if let proxyServerSettings = proxyServerSettings(with: state) {
-                let _ = (updateProxySettingsInteractively(accountManager: accountManager, { settings in
-                    var settings = settings
-                    if let currentSettings = currentSettings {
-                        if let index = settings.servers.firstIndex(of: currentSettings) {
-                            settings.servers[index] = proxyServerSettings
+                let _ = (accountManager.transaction { transaction in
+                    var savedServers: [ProxyServerSettings]?
+                    _ = updateProxySettingsInteractively(transaction: transaction, { settings in
+                        var settings = settings
+                        if let currentSettings {
+                            guard let index = settings.servers.firstIndex(of: currentSettings) else { return settings }
+                            if currentSettings != proxyServerSettings && settings.servers.contains(proxyServerSettings) {
+                                settings.servers.remove(at: index)
+                            } else {
+                                settings.servers[index] = proxyServerSettings
+                            }
                             if settings.activeServer == currentSettings {
                                 settings.activeServer = proxyServerSettings
                             }
+                        } else {
+                            let wasEmpty = settings.servers.isEmpty
+                            if !settings.servers.contains(proxyServerSettings) {
+                                settings.servers.append(proxyServerSettings)
+                            }
+                            if wasEmpty {
+                                settings.activeServer = proxyServerSettings
+                            }
                         }
-                    } else {
-                        let wasEmpty = settings.servers.isEmpty
-                        if !settings.servers.contains(proxyServerSettings) {
-                            settings.servers.append(proxyServerSettings)
-                        }
-                        if wasEmpty && settings.servers.count == 1 {
-                            settings.activeServer = proxyServerSettings
+                        savedServers = settings.servers
+                        return settings
+                    })
+                    if let savedServers {
+                        FermionProxyListMetadata.update(transaction: transaction) { metadata in
+                            metadata.save(proxyServerSettings, replacing: currentSettings, name: state.displayName, pinned: state.pinned, region: state.region)
+                            metadata.retain(servers: savedServers)
                         }
                     }
-                    return settings
-                }) |> deliverOnMainQueue).start(completed: {
+                } |> deliverOnMainQueue).start(completed: {
                     dismissImpl?()
                 })
             }
         })
         
         let controllerState = ItemListControllerState(presentationData: ItemListPresentationData(presentationData), title: .text(presentationData.strings.SocksProxySetup_Title), leftNavigationButton: leftNavigationButton, rightNavigationButton: rightNavigationButton, backNavigationButton: ItemListBackButton(title: presentationData.strings.Common_Back), animateChanges: false)
-        let listState = ItemListNodeState(presentationData: ItemListPresentationData(presentationData), entries: proxyServerSettingsControllerEntries(presentationData: presentationData, state: state, pasteboardSettings: pasteboardSettings), style: .blocks, emptyStateItem: nil, animateChanges: false)
+        let listState = ItemListNodeState(presentationData: ItemListPresentationData(presentationData), entries: proxyServerSettingsControllerEntries(presentationData: presentationData, state: state, pasteboardSettings: pasteboardSettings, metadata: metadata), style: .blocks, emptyStateItem: nil, animateChanges: false)
         
         return (controllerState, (listState, arguments))
     }

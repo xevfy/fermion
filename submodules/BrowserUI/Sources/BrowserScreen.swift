@@ -1609,9 +1609,15 @@ public class BrowserScreen: ViewController, MinimizableController {
     
     private var validLayout: ContainerViewLayout?
     
+    public static func isSvgDocument(_ file: TelegramMediaFile) -> Bool {
+        let mime = file.mimeType.lowercased().split(separator: ";", maxSplits: 1).first
+        return mime == "image/svg+xml" || (file.fileName as NSString?)?.pathExtension.lowercased() == "svg"
+    }
+
     public static let supportedDocumentMimeTypes: [String] = [
         "text/plain",
         "text/rtf",
+        "image/svg+xml",
         "application/pdf",
         "application/msword",
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -1633,7 +1639,8 @@ public class BrowserScreen: ViewController, MinimizableController {
         "xls",
         "xlsx",
         "pptx",
-        "md"
+        "md",
+        "svg"
     ]
     
     public init(context: AccountContext, subject: Subject, preferredConfiguration: WKWebViewConfiguration? = nil, openPreviousOnClose: Bool = false) {

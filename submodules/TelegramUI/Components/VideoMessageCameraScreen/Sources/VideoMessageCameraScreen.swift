@@ -935,6 +935,7 @@ public class VideoMessageCameraScreen: ViewController {
         var previewStatePromise = Promise<PreviewState?>()
         
         var transitioningToPreview = false
+        private let prefer60Fps: Bool
         
         init(controller: VideoMessageCameraScreen) {
             self.controller = controller
@@ -946,6 +947,7 @@ public class VideoMessageCameraScreen: ViewController {
             } else {
                 self.cameraImpl = LegacyCameraImpl.shared
             }
+            self.prefer60Fps = useModernVideoMessagePipeline && FermionSettings.shared.value(.prefer60FpsRoundVideo)
             self.updateState = ActionSlot<CameraState>()
             
             self.presentationData = controller.updatedPresentationData?.initial ?? self.context.sharedContext.currentPresentationData.with { $0 }
@@ -962,7 +964,7 @@ public class VideoMessageCameraScreen: ViewController {
             self.previewContainerContentView.clipsToBounds = true
             self.previewContainerView.addSubview(self.previewContainerContentView)
                         
-            let isDualCameraEnabled = cameraImpl.isDualCameraSupported(forRoundVideo: true)
+            let isDualCameraEnabled = !self.prefer60Fps && cameraImpl.isDualCameraSupported(forRoundVideo: true)
             let isFrontPosition = "".isEmpty
             
             self.mainPreviewView = cameraImpl.makeCameraSimplePreviewView(frame: .zero, main: true, roundVideo: true)
@@ -1090,7 +1092,8 @@ public class VideoMessageCameraScreen: ViewController {
                     audio: true,
                     photo: false,
                     metadata: false,
-                    isRoundVideo: true
+                    isRoundVideo: true,
+                    prefer60Fps: self.prefer60Fps
                 ),
                 previewView: self.mainPreviewView,
                 secondaryPreviewView: self.additionalPreviewView

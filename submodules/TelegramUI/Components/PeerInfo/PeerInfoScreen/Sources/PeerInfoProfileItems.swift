@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import UndoUI
 import Display
 import AccountContext
 import TelegramPresentationData
@@ -174,17 +175,22 @@ func infoItems(
         }
         
         if let phone = user.phone {
-            let formattedPhone = formatPhoneNumber(context: context, number: phone)
+            let hidePhone = isMyProfile && FermionSettings.shared.hidePhoneNumber
+            let formattedPhone = hidePhone ? (presentationData.strings.baseLanguageCode == "ru" ? "Скрыт" : "Hidden") : formatPhoneNumber(context: context, number: phone)
             let label: String
-            if formattedPhone.hasPrefix("+888 ") {
+            if !hidePhone && formattedPhone.hasPrefix("+888 ") {
                 label = presentationData.strings.UserInfo_AnonymousNumberLabel
             } else {
                 label = presentationData.strings.ContactInfo_PhoneLabelMobile
             }
-            items[currentPeerInfoSection]!.append(PeerInfoScreenLabeledValueItem(id: ItemPhoneNumber, label: label, text: formattedPhone, textColor: .accent, action: { node, progress in
-                interaction.openPhone(phone, node, nil, progress)
-            }, longTapAction: nil, contextAction: { node, gesture, _ in
-                interaction.openPhone(phone, node, gesture, nil)
+            items[currentPeerInfoSection]!.append(PeerInfoScreenLabeledValueItem(id: ItemPhoneNumber, label: label, text: formattedPhone, textColor: hidePhone ? .primary : .accent, action: hidePhone ? nil : { node, progress in
+                if !isMyProfile || !FermionSettings.shared.hidePhoneNumber {
+                    interaction.openPhone(phone, node, nil, progress)
+                }
+            }, longTapAction: nil, contextAction: hidePhone ? nil : { node, gesture, _ in
+                if !isMyProfile || !FermionSettings.shared.hidePhoneNumber {
+                    interaction.openPhone(phone, node, gesture, nil)
+                }
             }, requestLayout: { animated in
                 interaction.requestLayout(animated)
             }))
@@ -845,6 +851,46 @@ func infoItems(
         }
     }
     
+    if FermionSettings.shared.showPeerId, let peer = data.peer {
+        let peerIdText = "\(peer.id.id._internalGetInt64Value())"
+        let copyPeerId: () -> Void = {
+            UIPasteboard.general.string = peerIdText
+            let presentationData = context.sharedContext.currentPresentationData.with { $0 }
+            let feedback = UINotificationFeedbackGenerator()
+            feedback.notificationOccurred(.success)
+            interaction.getController()?.present(UndoOverlayController(presentationData: presentationData, content: .copy(text: presentationData.strings.baseLanguageCode == "ru" ? "ID скопирован" : "ID copied"), elevatedLayout: false, animateInAsReplacement: false, action: { _ in return false }), in: .current)
+        }
+        items[currentPeerInfoSection]!.append(PeerInfoScreenLabeledValueItem(
+            id: 9901,
+            label: "ID",
+            text: peerIdText,
+            textColor: .accent,
+            action: { _, _ in
+                copyPeerId()
+            },
+            longTapAction: { _ in
+                copyPeerId()
+            },
+            requestLayout: { animated in
+                interaction.requestLayout(animated)
+            }
+        ))
+        let russian = presentationData.strings.baseLanguageCode == "ru"
+        if let user = data.cachedData as? CachedUserData,
+           let registration = user.peerStatusSettings?.registrationDate, !registration.isEmpty {
+            items[currentPeerInfoSection]!.append(PeerInfoScreenLabeledValueItem(
+                id: 9902, label: russian ? "Регистрация" : "Registration", text: registration, textColor: .primary,
+                action: nil, longTapAction: nil, requestLayout: { animated in interaction.requestLayout(animated) }
+            ))
+        }
+        if let resource = peer._asPeer().smallProfileImage?.resource as? CloudPeerPhotoSizeMediaResource {
+            items[currentPeerInfoSection]!.append(PeerInfoScreenLabeledValueItem(
+                id: 9903, label: russian ? "Дата-центр аватара" : "Photo data center", text: String(resource.datacenterId), textColor: .primary,
+                action: nil, longTapAction: nil, requestLayout: { animated in interaction.requestLayout(animated) }
+            ))
+        }
+    }
+
     if let peer = data.peer, let members = data.members, case let .shortList(_, memberList) = members {
         var canAddMembers = false
         if case let .legacyGroup(group) = data.peer {

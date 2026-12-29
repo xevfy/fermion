@@ -2,6 +2,12 @@ import Foundation
 import Postbox
 import TelegramApi
 
+public extension FermionSettings {
+    func blocksSecretChatCapture(peerId: PeerId?) -> Bool {
+        return peerId?.namespace == Namespaces.Peer.SecretChat && !self.value(.allowSecretScreenshots)
+    }
+}
+
 public extension MessageFlags {
     var isSending: Bool {
         return (self.contains(.Unsent) || self.contains(.Sending)) && !self.contains(.Failed)
@@ -535,6 +541,20 @@ public extension Message {
         }
     }
     
+    // Keep the original flags intact for server sync, screenshots and other clients.
+    var fermionAllowsLocalCopy: Bool {
+        guard self.id.namespace == Namespaces.Message.Cloud,
+              self.id.peerId.namespace == Namespaces.Peer.CloudGroup || self.id.peerId.namespace == Namespaces.Peer.CloudChannel,
+              FermionSettings.shared.value(.bypassNoForwards),
+              !self.isSelfExpiring, !self.containsSecretMedia else { return false }
+        return self.media.allSatisfy { $0 is TelegramMediaWebpage || $0 is TelegramMediaImage || $0 is TelegramMediaFile }
+    }
+
+    var fermionForwardsAsCopy: Bool {
+        self.isCopyProtected() && self.fermionAllowsLocalCopy
+            && (!self.text.isEmpty || self.media.contains { $0 is TelegramMediaImage || $0 is TelegramMediaFile })
+    }
+
     func isCopyProtected() -> Bool {
         if self.flags.contains(.CopyProtected) {
             return true

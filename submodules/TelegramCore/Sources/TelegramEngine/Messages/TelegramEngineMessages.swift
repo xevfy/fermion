@@ -112,8 +112,9 @@ public extension TelegramEngine {
         /// `MessageIndex` is at hand: a made-up index is wrong for an index-based read
         /// state, which is what a secret chat has. Reports whether a read was applied; it
         /// is not for a secret chat, where reading is destructive and irreversible.
-        public func applyMaxReadMessageIdInteractively(messageId: MessageId) -> Signal<Bool, NoError> {
-            return _internal_applyMaxReadMessageIdInteractively(postbox: self.account.postbox, stateManager: self.account.stateManager, messageId: messageId)
+        /// Pass `isAutomatic` for a read that is a side effect of another action.
+        public func applyMaxReadMessageIdInteractively(messageId: MessageId, isAutomatic: Bool = false) -> Signal<Bool, NoError> {
+            return _internal_applyMaxReadMessageIdInteractively(postbox: self.account.postbox, stateManager: self.account.stateManager, messageId: messageId, isAutomatic: isAutomatic)
         }
 
         public func sendScheduledMessageNowInteractively(messageId: MessageId) -> Signal<Never, NoError> {

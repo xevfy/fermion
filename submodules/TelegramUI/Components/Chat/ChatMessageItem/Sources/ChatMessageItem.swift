@@ -129,6 +129,8 @@ public protocol ChatMessageItem: ListViewItem, ChatHistoryItemWithHeaders {
     var controllerInteraction: ChatControllerInteraction { get }
     var content: ChatMessageItemContent { get }
     var disableDate: Bool { get }
+    /// Only set on detached screenshot items. nil author visibility keeps the chat's own rules.
+    var fermionShot: (showAuthor: Bool?, reserveAvatarSpace: Bool)? { get }
     var effectiveAuthorId: EnginePeer.Id? { get }
     var additionalContent: ChatMessageItemAdditionalContent? { get }
 

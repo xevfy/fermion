@@ -538,7 +538,8 @@ public class ChatMessageTextBubbleContentNode: ChatMessageBubbleContentNode {
                     var tertiaryColor: UIColor? = nil
                     
                     let nameColors: PeerNameColors.Colors?
-                    switch author?.nameColor {
+                    let simpleQuotes = FermionSettings.shared.value(.simpleQuotes)
+                    switch (simpleQuotes ? nil : author?.nameColor) {
                     case let .preset(nameColor):
                         nameColors = item.context.peerNameColors.get(nameColor, dark: item.presentationData.theme.theme.overallDarkAppearance)
                     case let .collectible(collectibleColor):
@@ -1674,6 +1675,25 @@ public class ChatMessageTextBubbleContentNode: ChatMessageBubbleContentNode {
                 textSelectionNode.enableQuote = enableQuote
                 textSelectionNode.enableTranslate = enableOtherActions
                 textSelectionNode.enableShare = enableOtherActions && enableCopy
+                if enableOtherActions, !item.associatedData.isCopyProtectionEnabled,
+                   item.controllerInteraction.presentFermionTextTool != nil,
+                   item.message.id.peerId.namespace != Namespaces.Peer.SecretChat, !item.message.id.peerId.isVerificationCodes,
+                   !item.message.isCopyProtected(), !item.message.isSelfExpiring, !item.message.containsSecretMedia,
+                   !item.message.media.contains(where: { $0 is TelegramMediaPaidContent }) {
+                    let russian = item.presentationData.strings.baseLanguageCode == "ru"
+                    if #available(iOS 15.0, *), FermionSettings.shared.value(.textAssistant) {
+                        textSelectionNode.additionalActions.append((russian ? "Помощник…" : "Assistant…", { [weak self] text in
+                            guard let item = self?.item, !item.associatedData.isCopyProtectionEnabled else { return }
+                            item.controllerInteraction.presentFermionTextTool?(item.message, text, .assistant)
+                        }))
+                    }
+                    if !FermionSettings.shared.value(.textPlugins).isEmpty {
+                        textSelectionNode.additionalActions.append((russian ? "Плагины…" : "Plugins…", { [weak self] text in
+                            guard let item = self?.item, !item.associatedData.isCopyProtectionEnabled else { return }
+                            item.controllerInteraction.presentFermionTextTool?(item.message, text, .plugin)
+                        }))
+                    }
+                }
                 textSelectionNode.menuSkipCoordnateConversion = !enableOtherActions
                 self.textSelectionNode = textSelectionNode
                 self.containerNode.addSubnode(textSelectionNode)

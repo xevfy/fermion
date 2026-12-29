@@ -1028,15 +1028,32 @@ private final class StickerPackContainer: ASDisplayNode {
             self.updateEntries()
         }
         
-        let titleFont = Font.semibold(17.0)
-        let title = self.updatedTitle ?? (self.titleNode.attributedText?.string ?? "")
-        let entities = generateTextEntities(title, enabledTypes: [.mention])
-        self.titleNode.attributedText = stringWithAppliedEntities(title, entities: entities, baseColor: self.presentationData.theme.actionSheet.primaryTextColor, linkColor: self.presentationData.theme.actionSheet.controlAccentColor, baseFont: titleFont, linkFont: titleFont, boldFont: titleFont, italicFont: titleFont, boldItalicFont: titleFont, fixedFont: titleFont, blockQuoteFont: titleFont, message: nil)
+        if let info = self.currentStickerPack?.0 {
+            self.updatePackTitle(info)
+        }
         
         if let (layout, _, _, _) = self.validLayout {
             let _ = self.titleNode.updateLayout(CGSize(width: layout.size.width - 44.0 * 2.0 - 40.0, height: .greatestFiniteMagnitude))
             self.updateLayout(layout: layout, transition: .immediate)
         }
+    }
+
+    private func updatePackTitle(_ info: StickerPackCollectionInfo) {
+        let title = self.updatedTitle ?? info.title
+        let theme = self.presentationData.theme.actionSheet
+        let titleFont = Font.semibold(17.0)
+        let entities = generateTextEntities(title, enabledTypes: [.mention])
+        let text = NSMutableAttributedString(attributedString: stringWithAppliedEntities(title, entities: entities,
+            baseColor: theme.primaryTextColor, linkColor: theme.controlAccentColor,
+            baseFont: titleFont, linkFont: titleFont, boldFont: titleFont, italicFont: titleFont,
+            boldItalicFont: titleFont, fixedFont: titleFont, blockQuoteFont: titleFont, message: nil))
+        let isCreator = info.flags.contains(.isCreator)
+        self.titleNode.maximumNumberOfLines = isCreator ? 3 : 2
+        if isCreator {
+            let label = self.presentationData.strings.baseLanguageCode == "ru" ? "Вы создали этот набор" : "You created this pack"
+            text.append(NSAttributedString(string: "\n" + label, font: Font.regular(12.0), textColor: theme.secondaryTextColor))
+        }
+        self.titleNode.attributedText = text
     }
     
     private var isEditing = false
@@ -1703,8 +1720,7 @@ private final class StickerPackContainer: ASDisplayNode {
                     }
                 }
                 
-                let entities = generateTextEntities(info.title, enabledTypes: [.mention])
-                self.titleNode.attributedText = stringWithAppliedEntities(info.title, entities: entities, baseColor: self.presentationData.theme.actionSheet.primaryTextColor, linkColor: self.presentationData.theme.actionSheet.controlAccentColor, baseFont: titleFont, linkFont: titleFont, boldFont: titleFont, italicFont: titleFont, boldItalicFont: titleFont, fixedFont: titleFont, blockQuoteFont: titleFont, message: nil)
+                self.updatePackTitle(info)
                 
                 updateLayout = true
                 

@@ -1723,16 +1723,22 @@ public extension EmojiPagerContentComponent {
             }
         }
         
+        var recentListIds = stickerOrderedItemListCollectionIds
+        if case .chatStickers = subject, recentListIds.contains(Namespaces.OrderedItemList.CloudRecentStickers) {
+            recentListIds.append(Namespaces.OrderedItemList.FermionRecentStickers)
+        }
+        let extendedRecentStickers = FermionSettings.shared.signal(.extendedRecentStickers)
         return combineLatest(
-            context.account.postbox.itemCollectionsView(orderedItemListCollectionIds: stickerOrderedItemListCollectionIds, namespaces: stickerNamespaces, aroundIndex: nil, count: 10000000),
+            context.account.postbox.itemCollectionsView(orderedItemListCollectionIds: recentListIds, namespaces: stickerNamespaces, aroundIndex: nil, count: 10000000),
             hasPremium(context: context, chatPeerId: chatPeerId, premiumIfSavedMessages: false),
             hasTrending ? context.account.viewTracker.featuredStickerPacks() : .single([]),
             context.engine.data.get(TelegramEngine.EngineData.Item.ItemCache.Item(collectionId: Namespaces.CachedItemCollection.featuredStickersConfiguration, id: ValueBoxKey(length: 0))),
             ApplicationSpecificNotice.dismissedTrendingStickerPacks(accountManager: context.sharedContext.accountManager),
             peerSpecificPack,
-            searchCategories
+            searchCategories,
+            extendedRecentStickers
         )
-        |> map { view, hasPremium, featuredStickerPacks, featuredStickersConfiguration, dismissedTrendingStickerPacks, peerSpecificPack, searchCategories -> EmojiPagerContentComponent in
+        |> map { view, hasPremium, featuredStickerPacks, featuredStickersConfiguration, dismissedTrendingStickerPacks, peerSpecificPack, searchCategories, extendedRecentStickers -> EmojiPagerContentComponent in
             let hasPremium = forceHasPremium || hasPremium
             struct ItemGroup {
                 var supergroupId: AnyHashable
@@ -1752,9 +1758,12 @@ public extension EmojiPagerContentComponent {
             
             var savedStickers: OrderedItemListView?
             var recentStickers: OrderedItemListView?
+            var localRecentStickers: OrderedItemListView?
             for orderedView in view.orderedItemListsViews {
                 if orderedView.collectionId == Namespaces.OrderedItemList.CloudRecentStickers {
                     recentStickers = orderedView
+                } else if extendedRecentStickers, orderedView.collectionId == Namespaces.OrderedItemList.FermionRecentStickers {
+                    localRecentStickers = orderedView
                 } else if orderedView.collectionId == Namespaces.OrderedItemList.CloudSavedStickers {
                     savedStickers = orderedView
                 }
@@ -1890,10 +1899,11 @@ public extension EmojiPagerContentComponent {
             var addedCreateStickerButton = false
             if let recentStickers = recentStickers {
                 let groupId = "recent"
-                for item in recentStickers.items {
-                    guard let item = item.contents.get(RecentMediaItem.self) else {
-                        continue
-                    }
+                let cloudIds = Set(recentStickers.items.map { $0.id.makeData() })
+                let local = (localRecentStickers?.items ?? []).filter { !cloudIds.contains($0.id.makeData()) }
+                let combined = (recentStickers.items + local).prefix(extendedRecentStickers ? 60 : recentStickers.items.count)
+                for entry in combined {
+                    guard let item = entry.contents.get(RecentMediaItem.self) else { continue }
                     if isPremiumDisabled && item.media.isPremiumSticker {
                         continue
                     }
@@ -1903,7 +1913,18 @@ public extension EmojiPagerContentComponent {
                         tintMode = .primary
                     }
                     
-                    let animationData = EntityKeyboardAnimationData(file: item.media, partialReference: .recentSticker)
+                    let reference: PartialMediaReference
+                    if cloudIds.contains(entry.id.makeData()) {
+                        reference = .recentSticker
+                    } else if let pack = item.media._parse().attributes.compactMap({ attribute -> StickerPackReference? in
+                        if case let .Sticker(_, pack, _) = attribute { return pack }
+                        return nil
+                    }).first {
+                        reference = .stickerPack(stickerPack: pack)
+                    } else {
+                        continue
+                    }
+                    let animationData = EntityKeyboardAnimationData(file: item.media, partialReference: reference)
                     let resultItem = EmojiPagerContentComponent.Item(
                         animationData: animationData,
                         content: .animation(animationData),

@@ -37,24 +37,36 @@ func addSynchronizeRecentlyUsedMediaOperation(transaction: Transaction, category
     transaction.operationLogAddEntry(peerId: peerId, tag: tag, tagLocalIndex: .automatic, tagMergedIndex: .automatic, contents: SynchronizeRecentlyUsedMediaOperation(content: .sync))
 }
 
+func updateRecentStickerLists(transaction: Transaction, file: TelegramMediaFile) {
+    guard let contents = CodableEntry(RecentMediaItem(file)) else { return }
+    let item = OrderedItemListEntry(id: RecentMediaItemId(file.fileId).rawValue, contents: contents)
+    transaction.addOrMoveToFirstPositionOrderedItemListItem(collectionId: Namespaces.OrderedItemList.CloudRecentStickers,
+                                                           item: item, removeTailIfCountExceeds: 20)
+    if FermionSettings.shared.value(.extendedRecentStickers) {
+        transaction.addOrMoveToFirstPositionOrderedItemListItem(collectionId: Namespaces.OrderedItemList.FermionRecentStickers,
+                                                               item: item, removeTailIfCountExceeds: 60)
+    }
+}
+
 func addRecentlyUsedSticker(transaction: Transaction, fileReference: FileMediaReference) {
     if let resource = fileReference.media.resource as? CloudDocumentMediaResource {
-        if let entry = CodableEntry(RecentMediaItem(fileReference.media)) {
-            transaction.addOrMoveToFirstPositionOrderedItemListItem(collectionId: Namespaces.OrderedItemList.CloudRecentStickers, item: OrderedItemListEntry(id: RecentMediaItemId(fileReference.media.fileId).rawValue, contents: entry), removeTailIfCountExceeds: 20)
-        }
+        updateRecentStickerLists(transaction: transaction, file: fileReference.media)
         addSynchronizeRecentlyUsedMediaOperation(transaction: transaction, category: .stickers, operation: .add(id: resource.fileId, accessHash: resource.accessHash, fileReference: fileReference))
     }
 }
 
 func _internal_removeRecentlyUsedSticker(transaction: Transaction, fileReference: FileMediaReference) {
     if let resource = fileReference.media.resource as? CloudDocumentMediaResource {
-        transaction.removeOrderedItemListItem(collectionId: Namespaces.OrderedItemList.CloudRecentStickers, itemId: RecentMediaItemId(fileReference.media.fileId).rawValue)
+        let id = RecentMediaItemId(fileReference.media.fileId).rawValue
+        transaction.removeOrderedItemListItem(collectionId: Namespaces.OrderedItemList.CloudRecentStickers, itemId: id)
+        transaction.removeOrderedItemListItem(collectionId: Namespaces.OrderedItemList.FermionRecentStickers, itemId: id)
         addSynchronizeRecentlyUsedMediaOperation(transaction: transaction, category: .stickers, operation: .remove(id: resource.fileId, accessHash: resource.accessHash))
     }
 }
 
 func _internal_clearRecentlyUsedStickers(transaction: Transaction) {
     transaction.replaceOrderedItemListItems(collectionId: Namespaces.OrderedItemList.CloudRecentStickers, items: [])
+    transaction.replaceOrderedItemListItems(collectionId: Namespaces.OrderedItemList.FermionRecentStickers, items: [])
     addSynchronizeRecentlyUsedMediaOperation(transaction: transaction, category: .stickers, operation: .clear)
 }
 

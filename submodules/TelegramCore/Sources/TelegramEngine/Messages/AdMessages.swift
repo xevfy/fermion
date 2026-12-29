@@ -440,7 +440,7 @@ private class AdMessagesHistoryContextImpl {
         }
     }
 
-    private var isActivated: Bool = false
+    private var activation: Disposable?
     private let disposable = MetaDisposable()
     
     init(queue: Queue, account: Account, peerId: EnginePeer.Id, messageId: EngineMessage.Id?, activateManually: Bool) {
@@ -472,16 +472,29 @@ private class AdMessagesHistoryContextImpl {
     }
     
     deinit {
+        self.activation?.dispose()
         self.disposable.dispose()
         self.maskAsSeenDisposables.dispose()
     }
-    
+
     func activate() {
-        if self.isActivated {
+        guard self.activation == nil else {
             return
         }
-        self.isActivated = true
-        
+        self.activation = (FermionSettings.shared.signal(.disableAds)
+        |> deliverOn(self.queue)).start(next: { [weak self] disabled in
+            guard let self else {
+                return
+            }
+            if disabled {
+                self.disposable.set(nil)
+            } else {
+                self.requestMessages()
+            }
+        })
+    }
+
+    private func requestMessages() {
         let peerId = self.peerId
         let accountPeerId = self.account.peerId
         let account = self.account
@@ -639,9 +652,15 @@ public class AdMessagesHistoryContext {
             let disposable = MetaDisposable()
             
             self.impl.with { impl in
-                let stateDisposable = impl.state.get().start(next: { state in
-                    subscriber.putNext((state.interPostInterval, state.messages, state.startDelay, state.betweenDelay))
-                })
+                let state = impl.state
+                let stateDisposable = (FermionSettings.shared.signal(.disableAds)
+                |> deliverOn(self.queue)
+                |> mapToSignal { disabled -> Signal<(Int32?, [Message], Int32?, Int32?), NoError> in
+                    if disabled {
+                        return .single((nil, [], nil, nil))
+                    }
+                    return state.get() |> map { ($0.interPostInterval, $0.messages, $0.startDelay, $0.betweenDelay) }
+                }).start(next: { subscriber.putNext($0) })
                 disposable.set(stateDisposable)
             }
             

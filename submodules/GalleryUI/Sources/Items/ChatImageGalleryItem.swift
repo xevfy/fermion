@@ -464,7 +464,8 @@ final class ChatImageGalleryItemNode: ZoomableContentGalleryItemNode {
         self.translateToLanguage = translateToLanguage
         self.peerIsCopyProtected = peerIsCopyProtected
         self.isSecret = isSecret
-        self.imageNode.captureProtected = message.id.peerId.namespace == Namespaces.Peer.SecretChat || message.isCopyProtected() || peerIsCopyProtected || isSecret || message.paidContent != nil
+        self.imageNode.captureProtected = FermionSettings.shared.blocksSecretChatCapture(peerId: message.id.peerId)
+            || message.isCopyProtected() || peerIsCopyProtected || isSecret || message.paidContent != nil
         self.updateFooter(animated: false)
         
         var title: String?
@@ -766,12 +767,16 @@ final class ChatImageGalleryItemNode: ZoomableContentGalleryItemNode {
                             })
                         })
                     })))
-                    
+                }
+
+                if canSaveMediaFromGallery(message: message, peerIsCopyProtected: self.peerIsCopyProtected), let media = self.contextAndMedia?.1 {
                     items.append(.action(ContextMenuActionItem(text: self.presentationData.strings.Gallery_SaveImage, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Download"), color: theme.actionSheet.primaryTextColor) }, action: { [weak self] _, f in
                         f(.default)
                                                 
                         let _ = (SaveToCameraRoll.saveToCameraRoll(context: context, userLocation: .peer(message.id.peerId), mediaReference: media)
-                        |> deliverOnMainQueue).start(completed: { [weak self] in
+                        |> filter { $0 == 1.0 }
+                        |> take(1)
+                        |> deliverOnMainQueue).startStandalone(next: { [weak self] _ in
                             guard let strongSelf = self else {
                                 return
                             }

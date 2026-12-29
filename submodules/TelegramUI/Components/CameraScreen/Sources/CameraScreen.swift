@@ -174,6 +174,7 @@ private final class CameraScreenComponent: CombinedComponent {
     let context: AccountContext
     let mode: CameraScreenImpl.Mode
     let cameraState: CameraState
+    let zoomRange: Camera.ZoomRange?
     let cameraAuthorizationStatus: AccessType
     let microphoneAuthorizationStatus: AccessType
     let hasAppeared: Bool
@@ -194,6 +195,7 @@ private final class CameraScreenComponent: CombinedComponent {
         context: AccountContext,
         mode: CameraScreenImpl.Mode,
         cameraState: CameraState,
+        zoomRange: Camera.ZoomRange?,
         cameraAuthorizationStatus: AccessType,
         microphoneAuthorizationStatus: AccessType,
         hasAppeared: Bool,
@@ -213,6 +215,7 @@ private final class CameraScreenComponent: CombinedComponent {
         self.context = context
         self.mode = mode
         self.cameraState = cameraState
+        self.zoomRange = zoomRange
         self.cameraAuthorizationStatus = cameraAuthorizationStatus
         self.microphoneAuthorizationStatus = microphoneAuthorizationStatus
         self.hasAppeared = hasAppeared
@@ -237,7 +240,7 @@ private final class CameraScreenComponent: CombinedComponent {
         if lhs.mode != rhs.mode {
             return false
         }
-        if lhs.cameraState != rhs.cameraState {
+        if lhs.cameraState != rhs.cameraState || lhs.zoomRange != rhs.zoomRange {
             return false
         }
         if lhs.cameraAuthorizationStatus != rhs.cameraAuthorizationStatus {
@@ -1434,26 +1437,28 @@ private final class CameraScreenComponent: CombinedComponent {
                 )
             }
                         
-            if case .holding = component.cameraState.recording {
-                
-            } else {
-                let _ = zoomControl
-//                let zoomControl = zoomControl.update(
-//                    component: ZoomComponent(
-//                        availableValues: state.camera.metrics.zoomLevels,
-//                        value: 1.0,
-//                        tag: zoomControlTag
-//                    ),
-//                    availableSize: context.availableSize,
-//                    transition: context.transition
-//                )
-//                context.add(zoomControl
-//                    .position(CGPoint(x: context.availableSize.width / 2.0, y: availableSize.height - zoomControl.size.height / 2.0 - 114.0 - environment.safeInsets.bottom))
-//                    .appear(.default(alpha: true))
-//                    .disappear(.default(alpha: true))
-//                )
+            if hasAllRequiredAccess, component.isVisible, !component.cameraState.isDualCameraEnabled,
+               !component.cameraState.isCollageEnabled, component.cameraState.mode != .live,
+               component.cameraState.recording == .none, let range = component.zoomRange {
+                let zoomControl = zoomControl.update(
+                    component: ZoomComponent(
+                        range: range,
+                        tag: zoomControlTag,
+                        accessibilityLabel: environment.strings.baseLanguageCode == "ru" ? "Масштаб" : "Zoom",
+                        changed: { [weak state] factor in
+                            state?.updateZoom(fraction: factor - range.neutral)
+                        }
+                    ),
+                    availableSize: availableSize,
+                    transition: context.transition
+                )
+                context.add(zoomControl
+                    .position(CGPoint(x: availableSize.width / 2.0, y: availableSize.height - zoomControl.size.height / 2.0 - 114.0 - environment.safeInsets.bottom + floorToScreenPixels(controlsBottomInset * 0.66)))
+                    .appear(.default(alpha: true))
+                    .disappear(.default(alpha: true))
+                )
             }
-            
+
             let displayFrontFlash = component.cameraState.recording != .none || component.cameraState.mode == .video || state.displayingFlashTint
             var controlsTintColor: UIColor = .white
             if case .front = component.cameraState.position, case .on = component.cameraState.flashMode, displayFrontFlash {
@@ -2409,6 +2414,8 @@ public class CameraScreenImpl: ViewController, CameraScreen {
         fileprivate let transitionCornersView: UIImageView
         
         private var cameraStateDisposable: Disposable?
+        private var cameraZoomDisposable: Disposable?
+        private var cameraZoomRange: Camera.ZoomRange?
         private var changingPositionDisposable: Disposable?
         private var appliedDualCamera = false
         
@@ -2772,6 +2779,7 @@ public class CameraScreenImpl: ViewController, CameraScreen {
         
         deinit {
             self.cameraStateDisposable?.dispose()
+            self.cameraZoomDisposable?.dispose()
             self.changingPositionDisposable?.dispose()
             self.collageStateDisposable?.dispose()
             self.idleTimerExtensionDisposable.dispose()
@@ -2850,7 +2858,8 @@ public class CameraScreenImpl: ViewController, CameraScreen {
                         isDualEnabled: self.cameraState.isDualCameraEnabled,
                         audio: true,
                         photo: true,
-                        metadata: true
+                        metadata: true,
+                        preferUltraWide: FermionSettings.shared.value(.preferUltraWideCamera)
                     ),
                     previewView: self.mainPreviewView,
                     secondaryPreviewView: self.additionalPreviewView
@@ -2995,7 +3004,13 @@ public class CameraScreenImpl: ViewController, CameraScreen {
             self.captureStartTimestamp = CACurrentMediaTime()
             
             self.camera = camera
-            
+            if FermionSettings.shared.value(.showCameraZoomSlider) {
+                self.cameraZoomDisposable = (camera.zoomRange |> deliverOnMainQueue).start(next: { [weak self] value in
+                    guard let self, self.cameraZoomRange != value else { return }
+                    self.cameraZoomRange = value
+                    self.requestUpdateLayout(transition: .immediate)
+                })
+            }
             if isNew && self.hasAppeared {
                 self.maybePresentTooltips()
             }
@@ -3799,6 +3814,7 @@ public class CameraScreenImpl: ViewController, CameraScreen {
                         context: self.context,
                         mode: controller.mode,
                         cameraState: self.cameraState,
+                        zoomRange: self.cameraZoomRange,
                         cameraAuthorizationStatus: self.cameraAuthorizationStatus,
                         microphoneAuthorizationStatus: self.microphoneAuthorizationStatus,
                         hasAppeared: self.hasAppeared,

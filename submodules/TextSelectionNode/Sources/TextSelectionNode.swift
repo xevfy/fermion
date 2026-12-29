@@ -283,6 +283,7 @@ public final class TextSelectionNode: ASDisplayNode {
     public var enableLookup: Bool = true
     public var enableQuote: Bool = false
     public var enableTranslate: Bool = true
+    public var additionalActions: [(title: String, perform: (String) -> Void)] = []
     public var enableSpeak: Bool = false
     public var enableShare: Bool = true
     public var enableAutomaticScrolling: Bool = true
@@ -801,6 +802,12 @@ public final class TextSelectionNode: ASDisplayNode {
             actions.append(ContextMenuAction(content: .text(title: self.strings.Conversation_ContextMenuSpeak, accessibilityLabel: self.strings.Conversation_ContextMenuSpeak), action: { [weak self] in
                 self?.performAction(string, .speak)
                 self?.cancelSelection()
+            }))
+        }
+        for action in self.additionalActions {
+            actions.append(ContextMenuAction(content: .text(title: action.title, accessibilityLabel: action.title), action: { [weak self] in
+                self?.cancelSelection()
+                action.perform(string.string)
             }))
         }
         

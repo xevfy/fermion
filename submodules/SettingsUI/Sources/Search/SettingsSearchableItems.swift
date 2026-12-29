@@ -32,6 +32,7 @@ import PeerSelectionScreen
 import DeviceModel
 
 enum SettingsSearchableItemIcon {
+    case fermion
     case profile
     case proxy
     case savedMessages
@@ -127,6 +128,43 @@ private func synonyms(_ string: String?) -> [String] {
     } else {
         return []
     }
+}
+
+func fermionSearchableItems(russian: Bool) -> [SettingsSearchableItem] {
+    func page(_ page: FermionMenuPage, parent: FermionMenuPage? = nil, alternate: [String]) -> SettingsSearchableItem {
+        let breadcrumbs = ["Fermion"] + (parent.map { [$0.title(russian: russian)] } ?? [])
+        return SettingsSearchableItem(id: "fermion/" + page.rawValue, title: page.title(russian: russian),
+            alternate: alternate, icon: .fermion, breadcrumbs: breadcrumbs, present: { context, _, present in
+                present(.push, FermionSettingsController(context: context, page: page))
+            })
+    }
+
+    let entries = FermionMenuCatalog.entries(russian: russian)
+    var items = [SettingsSearchableItem(id: "fermion", title: "Fermion", alternate: ["Фермион"], icon: .fermion, present: { context, _, present in
+        present(.push, fermionSettingsController(context: context))
+    })]
+    for category in FermionMenuPage.allCases where category != .main && category != .search {
+        let terms = entries.filter { entry in
+            guard entry.page == category else { return false }
+            switch entry.row.destination {
+            case .page, .filters, .proxySubscription: return false
+            default: return true
+            }
+        }.flatMap { $0.keywords }
+        items.append(page(category, parent: category.parent, alternate: [category.title(russian: !russian)] + terms))
+    }
+    return items + [
+        SettingsSearchableItem(id: "fermion/filters", title: russian ? "Фильтры" : "Filters",
+            alternate: ["Фильтры", "Filters", "Скрыть сообщения", "Regex", "Правила"],
+            icon: .fermion, breadcrumbs: ["Fermion", FermionMenuPage.tools.title(russian: russian)], present: { context, _, present in
+                present(.push, fermionFiltersController(context: context))
+            }),
+        SettingsSearchableItem(id: "fermion/proxy-subscription", title: russian ? "Прокси-подписка" : "Proxy subscription",
+            alternate: ["Прокси-подписка", "Подписка на прокси", "Proxy subscription", "MTProto", "SOCKS5", "VLESS", "HWID"],
+            icon: .fermion, breadcrumbs: ["Fermion", FermionMenuPage.connection.title(russian: russian)], present: { context, _, present in
+                present(.push, fermionProxySubscriptionController(context: context))
+            })
+    ]
 }
 
 private func profileSearchableItems(
@@ -4379,6 +4417,7 @@ func settingsSearchableItems(
         
         let profileItems = profileSearchableItems(context: context, canAddAccount: canAddAccount)
         allItems.append(contentsOf: profileItems)
+        allItems.append(contentsOf: fermionSearchableItems(russian: strings.baseLanguageCode == "ru"))
         
         let savedMessages = SettingsSearchableItem(
             id: "saved-messages",
@@ -4559,29 +4598,39 @@ func searchSettingsItems(items: [SettingsSearchableItem], query: String) -> [Set
 }
 
 public func handleSettingsPathUrl(context: AccountContext, path: String, navigationController: NavigationController) {
-    var notificationExceptionsList: Signal<NotificationExceptionsList?, NoError> = .single(nil)
-    var activeSessionsContext: Signal<ActiveSessionsContext?, NoError> = .single(nil)
-    var webSessionsContext: Signal<WebSessionsContext?, NoError> = .single(nil)
-    
-    if path.hasPrefix("devices") {
-        activeSessionsContext = .single(context.engine.privacy.activeSessions())
-    } else if path.hasPrefix("privacy/active-websites") {
-        webSessionsContext = .single(context.engine.privacy.webSessions())
-    } else if path.hasPrefix("notifications") {
-        if let rootController = context.sharedContext.mainWindow?.viewController as? TelegramRootControllerInterface, let current = rootController.getNotificationExceptions() {
-            notificationExceptionsList = current.get()
-        } else {
-            notificationExceptionsList = context.engine.peers.notificationExceptionsList()
-            |> map(Optional.init)
+    let itemsSignal: Signal<[SettingsSearchableItem], NoError>
+    // Keep links from the previous category layout working.
+    let path = ["fermion/general": "fermion/connection", "fermion/other": "fermion/tools"][path] ?? path
+    if path == "fermion" || path.hasPrefix("fermion/") {
+        let strings = context.sharedContext.currentPresentationData.with { $0 }.strings
+        itemsSignal = .single(fermionSearchableItems(russian: strings.baseLanguageCode == "ru"))
+    } else {
+        var notificationExceptionsList: Signal<NotificationExceptionsList?, NoError> = .single(nil)
+        var activeSessionsContext: Signal<ActiveSessionsContext?, NoError> = .single(nil)
+        var webSessionsContext: Signal<WebSessionsContext?, NoError> = .single(nil)
+
+        if path.hasPrefix("devices") {
+            activeSessionsContext = .single(context.engine.privacy.activeSessions())
+        } else if path.hasPrefix("privacy/active-websites") {
+            webSessionsContext = .single(context.engine.privacy.webSessions())
+        } else if path.hasPrefix("notifications") {
+            if let rootController = context.sharedContext.mainWindow?.viewController as? TelegramRootControllerInterface, let current = rootController.getNotificationExceptions() {
+                notificationExceptionsList = current.get()
+            } else {
+                notificationExceptionsList = context.engine.peers.notificationExceptionsList()
+                |> map(Optional.init)
+            }
         }
+
+        itemsSignal = settingsSearchableItems(
+            context: context,
+            notificationExceptionsList: notificationExceptionsList,
+            activeSessionsContext: activeSessionsContext,
+            webSessionsContext: webSessionsContext
+        )
     }
 
-    let _ = (settingsSearchableItems(
-        context: context,
-        notificationExceptionsList: notificationExceptionsList,
-        activeSessionsContext: activeSessionsContext,
-        webSessionsContext: webSessionsContext
-    )
+    let _ = (itemsSignal
     |> take(1)
     |> deliverOnMainQueue).start(next: { items in
         guard let item = items.first(where: { $0.id == AnyHashable(path) }) else {

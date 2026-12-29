@@ -128,6 +128,8 @@ final class MessagesRemovedContext {
 }
 
 public final class AccountStateManager {
+    weak var presenceAfterAction: AccountPresenceManager?
+
     public final class IncomingCallUpdate {
         public let callId: Int64
         public let callAccessHash: Int64

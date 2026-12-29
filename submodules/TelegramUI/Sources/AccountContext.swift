@@ -124,6 +124,8 @@ public final class AccountContextImpl: AccountContext {
     }
     public let account: Account
     public let engine: TelegramEngine
+    private let fermionBlockedDisposable = MetaDisposable()
+    private var fermionBlockedContext: BlockedPeersContext?
     
     public let fetchManager: FetchManager
     public let prefetchManager: PrefetchManager?
@@ -689,7 +691,19 @@ public final class AccountContextImpl: AccountContext {
         }
     }
 
+    func loadFermionBlockedPeers() {
+        guard self.fermionBlockedContext == nil else { return }
+        let blocked = BlockedPeersContext(account: self.account, subject: .blocked, cacheFetchedBlockedUsers: true)
+        self.fermionBlockedContext = blocked
+        self.fermionBlockedDisposable.set((blocked.state |> deliverOnMainQueue).start(next: { [weak self, weak blocked] state in
+            guard let self, let blocked, self.fermionBlockedContext === blocked,
+                  state.canLoadMore, !state.isLoadingMore else { return }
+            Queue.mainQueue().justDispatch { [weak blocked] in blocked?.loadMore() }
+        }))
+    }
+
     deinit {
+        self.fermionBlockedDisposable.dispose()
         self.walletTonConnectDisposable.dispose()
         self.walletTonConnectDecisionDisposable.dispose()
         self.limitsConfigurationDisposable?.dispose()
@@ -1009,6 +1023,25 @@ public final class AccountContextImpl: AccountContext {
     }
     
     public func requestCall(peerId: PeerId, isVideo: Bool, completion: @escaping () -> Void) {
+        if FermionSettings.shared.value(.confirmCalls) {
+            guard let window = self.sharedContext.mainWindow else {
+                return
+            }
+            let strings = self.sharedContext.currentPresentationData.with { $0 }.strings
+            let ru = strings.baseLanguageCode == "ru"
+            let question = isVideo ? (ru ? "Начать видеозвонок?" : "Start video call?") : (ru ? "Позвонить?" : "Start voice call?")
+            window.present(textAlertController(context: self, title: nil, text: question, actions: [
+                TextAlertAction(type: .genericAction, title: strings.Common_Cancel, action: {}),
+                TextAlertAction(type: .defaultAction, title: ru ? "Позвонить" : "Call", action: { [weak self] in
+                    self?.startConfirmedCall(peerId: peerId, isVideo: isVideo, completion: completion)
+                })
+            ]), on: .root)
+            return
+        }
+        self.startConfirmedCall(peerId: peerId, isVideo: isVideo, completion: completion)
+    }
+
+    private func startConfirmedCall(peerId: PeerId, isVideo: Bool, completion: @escaping () -> Void) {
         guard let callResult = self.sharedContext.callManager?.requestCall(context: self, peerId: peerId, isVideo: isVideo, endCurrentIfAny: false) else {
             return
         }

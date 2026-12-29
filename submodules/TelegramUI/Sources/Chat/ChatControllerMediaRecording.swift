@@ -263,6 +263,11 @@ extension ChatControllerImpl {
             sendImmediately = true
         }
         
+        if case .send(false) = action, FermionSettings.shared.value(.previewRecordings) {
+            updatedAction = .preview
+            sendImmediately = false
+        }
+
         if let audioRecorderValue = self.audioRecorderValue {
             switch action {
             case .pause:
@@ -755,8 +760,11 @@ extension ChatControllerImpl {
             }
             
             let _ = (enqueueMessages(account: self.context.account, peerId: peerId, messages: transformedMessages)
-            |> deliverOnMainQueue).startStandalone(next: { [weak self] _ in
+            |> deliverOnMainQueue).startStandalone(next: { [weak self] ids in
                 if let strongSelf = self, strongSelf.presentationInterfaceState.subject != .scheduledMessages {
+                    if !postpone && scheduleTime == nil {
+                        strongSelf.fermionReadReplies(messages, queued: ids)
+                    }
                     strongSelf.chatDisplayNode.historyNode.scrollToEndOfHistory()
                 }
             })

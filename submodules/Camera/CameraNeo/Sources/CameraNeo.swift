@@ -8,6 +8,7 @@ import DeviceModel
 import Camera
 
 private let roundVideoFrameRate: Double = 30.0
+private let highRoundVideoFrameRate: Double = 60.0
 
 private enum CaptureInitializationStatus {
     case pending
@@ -621,7 +622,9 @@ final class CameraNeo: NSObject, CameraProtocol {
             return false
         }
         self.session.addInput(videoInput)
-        self.configureFrameRate(roundVideoFrameRate, device: device, input: videoInput)
+        let fps = self.prefersHighFrameRate && self.supportsFrameRate(highRoundVideoFrameRate, format: device.activeFormat)
+            ? highRoundVideoFrameRate : roundVideoFrameRate
+        self.configureFrameRate(fps, device: device, input: videoInput)
 
         if addOutput {
             guard let output = self.makeVideoOutput(), self.session.canAddOutput(output) else {
@@ -797,6 +800,14 @@ final class CameraNeo: NSObject, CameraProtocol {
         ).devices.first
     }
 
+    private var prefersHighFrameRate: Bool {
+        self.configuration.isRoundVideo && self.configuration.prefer60Fps && !self.useMultiCam
+    }
+
+    private func supportsFrameRate(_ fps: Double, format: AVCaptureDevice.Format) -> Bool {
+        format.videoSupportedFrameRateRanges.contains { $0.minFrameRate <= fps && $0.maxFrameRate >= fps }
+    }
+
     private func configureCaptureFormat(device: AVCaptureDevice) -> Bool {
         let candidates = device.formats.filter { format in
             if self.useMultiCam, #available(iOS 13.0, *), !format.isMultiCamSupported {
@@ -808,11 +819,12 @@ final class CameraNeo: NSObject, CameraProtocol {
                   (mediaSubtype == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange || mediaSubtype == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange) else {
                 return false
             }
-            return format.videoSupportedFrameRateRanges.contains(where: {
-                $0.minFrameRate <= roundVideoFrameRate && $0.maxFrameRate >= roundVideoFrameRate
-            })
+            return self.supportsFrameRate(roundVideoFrameRate, format: format)
         }
-        let selectedFormat = candidates.min { lhs, rhs in
+        let highFrameRateFormats = self.prefersHighFrameRate ? candidates.filter {
+            self.supportsFrameRate(highRoundVideoFrameRate, format: $0)
+        } : []
+        let selectedFormat = (highFrameRateFormats.isEmpty ? candidates : highFrameRateFormats).min { lhs, rhs in
             let lhsMaximumFps = lhs.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 0.0
             let rhsMaximumFps = rhs.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 0.0
             return lhsMaximumFps < rhsMaximumFps

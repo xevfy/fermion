@@ -2255,6 +2255,9 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
                         }
                         
                         let _ = updateMessageReactionsInteractively(account: strongSelf.context.account, messageIds: [message.id], reactions: mappedUpdatedReactions, isLarge: false, storeAsRecentlyUsed: false).startStandalone()
+                        if removedReaction == nil && !mappedUpdatedReactions.isEmpty {
+                            strongSelf.fermionReadTarget(message.id)
+                        }
                     }
                 }
             })
@@ -2273,7 +2276,8 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
                 }
             }
 
-            let isSecret = strongSelf.presentationInterfaceState.copyProtectionEnabled || strongSelf.chatLocation.peerId?.namespace == Namespaces.Peer.SecretChat
+            let isSecret = strongSelf.presentationInterfaceState.copyProtectionEnabled
+                || FermionSettings.shared.blocksSecretChatCapture(peerId: strongSelf.chatLocation.peerId)
             let pinchController = makePinchController(sourceNode: sourceNode, disableScreenshots: isSecret, getContentAreaInScreenSpace: {
                 guard let strongSelf = self else {
                     return CGRect()
@@ -2412,7 +2416,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
                 shouldAnimateMessageTransition = true
             }
             
-            strongSelf.presentPaidMessageAlertIfNeeded(completion: { [weak strongSelf] postpone in
+            strongSelf.fermionConfirmMedia(.confirmStickers, russian: "Отправить стикер?", english: "Send sticker?", completion: { [weak strongSelf] postpone in
                 guard let strongSelf else {
                     return
                 }
@@ -2668,7 +2672,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
                     }
                 }
                 
-                strongSelf.presentPaidMessageAlertIfNeeded(completion: { [weak self] postpone in
+                strongSelf.fermionConfirmMedia(.confirmGifs, russian: "Отправить GIF?", english: "Send GIF?", completion: { [weak self] postpone in
                     guard let strongSelf = self else {
                         return
                     }
@@ -2689,17 +2693,17 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
                     
                     var messages = [EnqueueMessage.message(text: "", attributes: [], inlineStickers: [:], mediaReference: fileReference.abstract, threadId: strongSelf.chatLocation.threadId, replyToMessageId: strongSelf.presentationInterfaceState.interfaceState.replyMessageSubject?.subjectModel, replyToStoryId: nil, localGroupingKey: nil, correlationId: nil, bubbleUpEmojiOrStickersets: [])]
                     if silentPosting {
-                        messages = strongSelf.transformEnqueueMessages(messages, silentPosting: true)
+                        messages = strongSelf.transformEnqueueMessages(messages, silentPosting: true, postpone: postpone)
                         strongSelf.sendMessages(messages)
                     } else if schedule {
                         strongSelf.presentScheduleTimePicker(completion: { [weak self] result in
                             if let strongSelf = self {
-                                let transformedMessages = strongSelf.transformEnqueueMessages(messages, silentPosting: result.silentPosting, scheduleTime: result.time, repeatPeriod: result.repeatPeriod)
+                                let transformedMessages = strongSelf.transformEnqueueMessages(messages, silentPosting: result.silentPosting, scheduleTime: result.time, repeatPeriod: result.repeatPeriod, postpone: postpone)
                                 strongSelf.sendMessages(transformedMessages)
                             }
                         })
                     } else {
-                        messages = strongSelf.transformEnqueueMessages(messages)
+                        messages = strongSelf.transformEnqueueMessages(messages, postpone: postpone)
                         strongSelf.sendMessages(messages)
                     }
                 })
@@ -2724,7 +2728,9 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
                 }
             }
             
-            strongSelf.enqueueChatContextResult(collection, result, hideVia: true, closeMediaInput: true, silentPosting: silentPosting, resetTextInputState: resetTextInputState)
+            strongSelf.fermionConfirmMedia(.confirmGifs, russian: "Отправить GIF?", english: "Send GIF?", completion: { [weak self] postpone in
+                self?.enqueueChatContextResult(collection, result, hideVia: true, closeMediaInput: true, silentPosting: silentPosting, resetTextInputState: resetTextInputState, postpone: postpone)
+            })
             
             return true
         }, editGif: { [weak self] file, addCaption in
@@ -5250,8 +5256,10 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
                 }
                 var file: TelegramMediaFile?
                 for media in message.media {
-                    if let mediaFile = media as? TelegramMediaFile, mediaFile.isMusic {
+                    if let mediaFile = media as? TelegramMediaFile,
+                       mediaFile.isMusic || (message._asMessage().fermionAllowsLocalCopy && !mediaFile.isVideo && !mediaFile.isSticker) {
                         file = mediaFile
+                        break
                     }
                 }
                 guard let file else {
@@ -6032,6 +6040,28 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
         controllerInteraction.enableFullTranslucency = context.sharedContext.energyUsageSettings.fullTranslucency
         
         self.controllerInteraction = controllerInteraction
+        controllerInteraction.presentFermionTextTool = { [weak self] message, text, tool in
+            guard let self,
+                  message.id.peerId.namespace != Namespaces.Peer.SecretChat, !message.id.peerId.isVerificationCodes,
+                  !message.isCopyProtected(), !message.isSelfExpiring, !message.containsSecretMedia,
+                  !message.media.contains(where: { $0 is TelegramMediaPaidContent }) else { return }
+            let present = { [weak self] in
+                guard let self else { return }
+                switch tool {
+                case .assistant:
+                    if #available(iOS 15.0, *), FermionSettings.shared.value(.textAssistant) {
+                        FermionTextAssistant.present(context: self.context, selectedText: text)
+                    }
+                case .plugin:
+                    FermionTextPluginsController.present(context: self.context, selectedText: text)
+                }
+            }
+            if let current = self.currentContextController {
+                current.dismiss(completion: present)
+            } else {
+                present()
+            }
+        }
         controllerInteraction.requestWalletTransferArrival = { [weak self] message in
             self?.walletTransferAnimationCoordinator().requestArrival(message)
         }
@@ -6078,11 +6108,21 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
                 
                 let items: Signal<[ContextMenuItem], NoError>
                 switch chatLocation {
-                case .peer:
-                    items = context.engine.data.get(
+                case let .peer(peerId):
+                    let isCloudChat = [Namespaces.Peer.CloudUser, Namespaces.Peer.CloudGroup, Namespaces.Peer.CloudChannel].contains(peerId.namespace) && peer.id == peerId && !strongSelf.presentationInterfaceState.copyProtectionEnabled
+                    let showDeleted: Signal<Bool, NoError>
+                    if !isCloudChat {
+                        showDeleted = .single(false)
+                    } else if FermionSettings.shared.value(.saveDeletedHistory) {
+                        showDeleted = .single(true)
+                    } else {
+                        showDeleted = FermionHistoryStore.shared.hasDeletedMessages(account: context.account.peerId, peer: peer.id)
+                    }
+                    items = combineLatest(context.engine.data.get(
                         TelegramEngine.EngineData.Item.Peer.CanViewStats(id: peer.id)
-                    )
-                    |> map { canViewStats -> [ContextMenuItem] in
+                    ), showDeleted)
+                    |> deliverOnMainQueue
+                    |> map { canViewStats, showDeleted -> [ContextMenuItem] in
                         var items: [ContextMenuItem] = []
                         
                         let openText = strongSelf.presentationData.strings.Conversation_ContextMenuOpenProfile
@@ -6093,6 +6133,26 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
                             self?.navigationButtonAction(.openChatInfo(expandAvatar: true, section: nil))
                         })))
                         
+                        if showDeleted {
+                            let russian = strongSelf.presentationData.strings.baseLanguageCode == "ru"
+                            items.append(.action(ContextMenuActionItem(text: russian ? "Удалённые сообщения" : "Deleted messages", icon: { theme in
+                                generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Delete"), color: theme.actionSheet.primaryTextColor)
+                            }, action: { [weak self] _, finish in
+                                finish(.dismissWithoutContent)
+                                self?.push(fermionDeletedMessagesController(context: context, peer: peer.id))
+                            })))
+                        }
+
+                        if isCloudChat {
+                            let russian = strongSelf.presentationData.strings.baseLanguageCode == "ru"
+                            items.append(.action(ContextMenuActionItem(text: russian ? "Экспорт чата" : "Export chat", icon: { theme in
+                                generateTintedImage(image: UIImage(systemName: "square.and.arrow.up"), color: theme.actionSheet.primaryTextColor)
+                            }, action: { [weak self] _, finish in
+                                finish(.dismissWithoutContent)
+                                self?.openFermionChatExport(peer: EnginePeer(peer))
+                            })))
+                        }
+
                         if canViewStats {
                             items.append(.action(ContextMenuActionItem(text: strongSelf.presentationData.strings.ChannelInfo_Stats, icon: { theme in
                                 return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Statistics"), color: theme.actionSheet.primaryTextColor)
@@ -6745,18 +6805,19 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
             context.engine.themes.getChatThemes(accountManager: accountManager, onlyCached: true),
             chatTheme,
             self.chatThemeAndDarkAppearancePreviewPromise.get(),
-            chatWallpaper
-        ).startStrict(next: { [weak self] presentationData, themeSettings, chatThemes, chatTheme, chatThemeAndDarkAppearance, chatWallpaper in
+            chatWallpaper,
+            FermionSettings.shared.signal(.disableChatThemes)
+        ).startStrict(next: { [weak self] presentationData, themeSettings, chatThemes, chatTheme, chatThemeAndDarkAppearance, chatWallpaper, useGlobalTheme in
             if let strongSelf = self {
                 let (chatThemePreview, darkAppearancePreview) = chatThemeAndDarkAppearance
                 
-                var chatWallpaper = chatWallpaper
+                var chatWallpaper = useGlobalTheme ? nil : chatWallpaper
                 
                 let previousTheme = strongSelf.presentationData.theme
                 let previousStrings = strongSelf.presentationData.strings
                 let previousChatWallpaper = strongSelf.presentationData.chatWallpaper
                 
-                var chatTheme = chatTheme
+                var chatTheme = useGlobalTheme ? nil : chatTheme
                 if let chatThemePreview {
                     if !chatThemePreview.isEmpty {
                         if chatTheme?.id != chatThemePreview.id {
@@ -8989,6 +9050,23 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
     }
         
     func transformEnqueueMessages(_ messages: [EnqueueMessage], silentPosting: Bool, scheduleTime: Int32? = nil, repeatPeriod: Int32? = nil, postpone: Bool = false) -> [EnqueueMessage] {
+        // Only ordinary direct text. Preserve explicit scheduling, paid sends, media and bot commands.
+        var scheduleTime = scheduleTime
+        if scheduleTime == nil, !postpone, repeatPeriod == nil,
+           FermionSettings.shared.delayOutgoingText,
+           self.presentationInterfaceState.subject == nil,
+           self.presentationInterfaceState.sendPaidMessageStars == nil,
+           case let .peer(peerId) = self.chatLocation, peerId != self.context.account.peerId,
+           let user = self.presentationInterfaceState.renderedPeer?.peer as? TelegramUser, user.botInfo == nil,
+           peerId.namespace == Namespaces.Peer.CloudUser,
+           !messages.isEmpty, messages.allSatisfy({ message in
+               guard case let .message(text, attributes, _, nil, _, _, nil, _, _, _) = message else { return false }
+               return !text.isEmpty && !text.hasPrefix("/") && !attributes.contains(where: {
+                   $0 is OutgoingScheduleInfoMessageAttribute || $0 is PaidStarsMessageAttribute
+               })
+           }) {
+            scheduleTime = Int32(Date().timeIntervalSince1970) + 15
+        }
         var defaultThreadId: Int64?
         var defaultReplyMessageSubject: EngineMessageReplySubject?
         switch self.chatLocation {
@@ -9110,6 +9188,29 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
         }
     }
     
+    // Only read the target of an explicit interaction in this history, never the latest visible index.
+    func fermionReadTarget(_ id: MessageId) {
+        guard FermionSettings.shared.readOnInteraction,
+              id.namespace == Namespaces.Message.Cloud,
+              id.peerId == self.chatLocation.peerId,
+              id.peerId.namespace != Namespaces.Peer.SecretChat,
+              !self.context.account.isSupportUser,
+              !self.context.sharedContext.immediateExperimentalUISettings.skipReadHistory,
+              let target = self.chatDisplayNode.historyNode.messageInCurrentHistoryView(id)?._asMessage(),
+              target.flags.contains(.Incoming) else { return }
+        self.context.applyMaxReadIndex(for: self.chatLocation, contextHolder: self.chatLocationContextHolder, messageIndex: target.index)
+    }
+
+    func fermionReadReplies(_ messages: [EnqueueMessage], queued: [MessageId?]) {
+        guard FermionSettings.shared.readOnInteraction, messages.count == queued.count else { return }
+        for (message, id) in zip(messages, queued) {
+            guard let id, id.namespace == Namespaces.Message.Local,
+                  case let .message(_, attributes, _, _, _, reply?, _, _, _, _) = message,
+                  !attributes.contains(where: { $0 is OutgoingScheduleInfoMessageAttribute }) else { continue }
+            self.fermionReadTarget(reply.messageId)
+        }
+    }
+
     func shouldDivertMessagesToScheduled(targetPeer: EnginePeer? = nil, messages: [EnqueueMessage]) -> Signal<Bool, NoError> {
         return .single(false)
     }
@@ -9153,9 +9254,13 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
             if commit || !isScheduledMessages {
                 self.commitPurposefulAction()
                 
-                let _ = (enqueueMessages(account: self.context.account, peerId: peerId, messages: self.transformEnqueueMessages(messages, postpone: postpone))
-                |> deliverOnMainQueue).startStandalone(next: { [weak self] _ in
+                let outgoing = self.transformEnqueueMessages(messages, postpone: postpone)
+                let _ = (enqueueMessages(account: self.context.account, peerId: peerId, messages: outgoing)
+                |> deliverOnMainQueue).startStandalone(next: { [weak self] ids in
                     if let strongSelf = self, strongSelf.presentationInterfaceState.subject != .scheduledMessages {
+                        if !postpone && !shouldDivert {
+                            strongSelf.fermionReadReplies(messages, queued: ids)
+                        }
                         strongSelf.chatDisplayNode.historyNode.scrollToEndOfHistory()
                     }
                 })
@@ -10546,6 +10651,21 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
         return self.keyShortcutsInternal
     }
     
+    private func fermionConfirmMedia(_ key: FermionKey<Bool>, russian: String, english: String, completion: @escaping (Bool) -> Void) {
+        guard FermionSettings.shared.value(key) else {
+            self.presentPaidMessageAlertIfNeeded(completion: completion)
+            return
+        }
+        let strings = self.presentationData.strings
+        let ru = strings.baseLanguageCode == "ru"
+        self.present(textAlertController(context: self.context, title: nil, text: ru ? russian : english, actions: [
+            TextAlertAction(type: .genericAction, title: strings.Common_Cancel, action: {}),
+            TextAlertAction(type: .defaultAction, title: ru ? "Отправить" : "Send", action: { [weak self] in
+                self?.presentPaidMessageAlertIfNeeded(completion: completion)
+            })
+        ]), in: .window(.root))
+    }
+
     public override func joinGroupCall(peerId: PeerId, invite: String?, activeCall: EngineGroupCallDescription) {
         let proceed = {
             super.joinGroupCall(peerId: peerId, invite: invite, activeCall: activeCall)

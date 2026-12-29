@@ -981,6 +981,21 @@ private func openCheckedExternalUrl(context: AccountContext, urlContext: OpenURL
                         }
                     }
                     handleResolvedUrl(.postStory(section))
+                case "fermion":
+                    // Deep links only navigate. Mode changes require an explicit switch action.
+                    switch parsedUrl.path {
+                    case "/settings":
+                        handleResolvedUrl(.settings(.path("fermion")))
+                    case "/ghost":
+                        handleResolvedUrl(.settings(.path("fermion/ghost")))
+                    case "/filters":
+                        handleResolvedUrl(.settings(.path("fermion/filters")))
+                    case "/history":
+                        handleResolvedUrl(.settings(.path("fermion/history")))
+                    default:
+                        break
+                    }
+                    return
                 case "settings":
                     if let lastComponent = parsedUrl.pathComponents.last {
                         let fullPath = parsedUrl.pathComponents.joined(separator: "/").replacingOccurrences(of: "//", with: "")

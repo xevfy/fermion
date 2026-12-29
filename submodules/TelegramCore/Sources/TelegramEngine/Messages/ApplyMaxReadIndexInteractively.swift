@@ -28,10 +28,14 @@ func _internal_applyMaxReadIndexInteractively(postbox: Postbox, stateManager: Ac
 /// real index anyway when there is one, since it is the honest value.
 ///
 /// Reports whether a read was applied, so a caller that has to answer the user - a Siri
-/// intent - can say it did nothing rather than claim success.
-func _internal_applyMaxReadMessageIdInteractively(postbox: Postbox, stateManager: AccountStateManager, messageId: MessageId) -> Signal<Bool, NoError> {
+/// intent - can say it did nothing rather than claim success. Implicit notification reads
+/// also respect Ghost Mode both before and inside the queued transaction.
+func _internal_applyMaxReadMessageIdInteractively(postbox: Postbox, stateManager: AccountStateManager, messageId: MessageId, isAutomatic: Bool) -> Signal<Bool, NoError> {
+    guard messageId.peerId.namespace != Namespaces.Peer.SecretChat, !isAutomatic || !FermionSettings.shared.suppressMessageReads else {
+        return .single(false)
+    }
     return postbox.transaction { transaction -> Bool in
-        guard messageId.peerId.namespace != Namespaces.Peer.SecretChat else {
+        guard !isAutomatic || !FermionSettings.shared.suppressMessageReads else {
             return false
         }
         let index = transaction.getMessage(messageId)?.index ?? MessageIndex(id: messageId, timestamp: 0)

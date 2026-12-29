@@ -1611,7 +1611,17 @@ public extension TelegramEngine {
         }
         
         public func recommendedChannels(peerId: EnginePeer.Id?) -> Signal<RecommendedChannels?, NoError> {
-            return _internal_recommendedChannels(account: self.account, peerId: peerId)
+            guard let peerId else {
+                return _internal_recommendedChannels(account: self.account, peerId: nil)
+            }
+            let account = self.account
+            return FermionSettings.shared.signal(.hideSimilarChannels)
+            |> mapToSignal { hidden -> Signal<RecommendedChannels?, NoError> in
+                if hidden {
+                    return .single(nil)
+                }
+                return _internal_recommendedChannels(account: account, peerId: peerId)
+            }
         }
         
         public func recommendedChannelPeerIds(peerId: EnginePeer.Id?) -> Signal<[EnginePeer.Id]?, NoError> {

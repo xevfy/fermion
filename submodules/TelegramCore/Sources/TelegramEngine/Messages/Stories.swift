@@ -2071,12 +2071,17 @@ func _internal_deleteStories(account: Account, peerId: PeerId, ids: [Int32]) -> 
 }
 
 func _internal_markStoryAsSeen(account: Account, peerId: PeerId, id: Int32, asPinned: Bool) -> Signal<Never, NoError> {
+    // Skip both the pinned counter and the normal read operation before changing local maxReadId.
+    // There must be no pending view to send when Ghost Mode is switched off.
+    if FermionSettings.shared.suppressStoryReads {
+        return .complete()
+    }
     if asPinned {
         return account.postbox.transaction { transaction -> Api.InputPeer? in
             return transaction.getPeer(peerId).flatMap(apiInputPeer)
         }
         |> mapToSignal { inputPeer -> Signal<Never, NoError> in
-            guard let inputPeer = inputPeer else {
+            guard let inputPeer = inputPeer, !FermionSettings.shared.suppressStoryReads else {
                 return .complete()
             }
             
@@ -2093,7 +2098,10 @@ func _internal_markStoryAsSeen(account: Account, peerId: PeerId, id: Int32, asPi
             |> ignoreValues
         }
     } else {
-        return account.postbox.transaction { transaction -> Api.InputUser? in
+        return account.postbox.transaction { transaction -> Bool in
+            guard !FermionSettings.shared.suppressStoryReads else {
+                return false
+            }
             if let peerStoryState = transaction.getPeerStoryState(peerId: peerId)?.entry.get(Stories.PeerState.self) {
                 transaction.setPeerStoryState(peerId: peerId, state: Stories.PeerState(
                     maxReadId: max(peerStoryState.maxReadId, id)
@@ -2105,9 +2113,12 @@ func _internal_markStoryAsSeen(account: Account, peerId: PeerId, id: Int32, asPi
             _internal_addSynchronizeViewStoriesOperation(peerId: peerId, storyId: id, transaction: transaction)
             #endif
             
-            return transaction.getPeer(peerId).flatMap(apiInputUser)
+            return true
         }
-        |> mapToSignal { _ -> Signal<Never, NoError> in
+        |> mapToSignal { applied -> Signal<Never, NoError> in
+            guard applied else {
+                return .complete()
+            }
             account.stateManager.injectStoryUpdates(updates: [.read(peerId: peerId, maxId: id)])
             
             return .complete()

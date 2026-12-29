@@ -40,9 +40,10 @@ public final class ChatPresentationData {
     public let messageItalicFont: UIFont
     public let messageBoldItalicFont: UIFont
     public let messageFixedFont: UIFont
+    public let codeFontSelection: Int
     public let messageBlockQuoteFont: UIFont
     
-    public init(theme: ChatPresentationThemeData, fontSize: PresentationFontSize, strings: PresentationStrings, dateTimeFormat: PresentationDateTimeFormat, nameDisplayOrder: PresentationPersonNameOrder, disableAnimations: Bool, largeEmoji: Bool, chatBubbleCorners: PresentationChatBubbleCorners, animatedEmojiScale: CGFloat = 1.0, isPreview: Bool = false) {
+    public init(theme: ChatPresentationThemeData, fontSize: PresentationFontSize, strings: PresentationStrings, dateTimeFormat: PresentationDateTimeFormat, nameDisplayOrder: PresentationPersonNameOrder, disableAnimations: Bool, largeEmoji: Bool, chatBubbleCorners: PresentationChatBubbleCorners, animatedEmojiScale: CGFloat = 1.0, isPreview: Bool = false, codeFontSelection: Int = FermionSettings.shared.value(.customMonoFont)) {
         self.theme = theme
         self.fontSize = fontSize
         self.strings = strings
@@ -59,7 +60,15 @@ public final class ChatPresentationData {
         self.messageBoldFont = Font.bold(baseFontSize)
         self.messageItalicFont = Font.italic(baseFontSize)
         self.messageBoldItalicFont = Font.semiboldItalic(baseFontSize)
-        self.messageFixedFont = Font.monospace(baseFontSize)
+        self.codeFontSelection = codeFontSelection
+        switch codeFontSelection {
+        case 1:
+            self.messageFixedFont = UIFont.monospacedSystemFont(ofSize: baseFontSize, weight: .regular)
+        case 2:
+            self.messageFixedFont = UIFont(name: "CourierNewPSMT", size: baseFontSize) ?? Font.monospace(baseFontSize)
+        default:
+            self.messageFixedFont = Font.monospace(baseFontSize)
+        }
         self.messageBlockQuoteFont = Font.regular(baseFontSize - 1.0)
         
         self.animatedEmojiScale = animatedEmojiScale
@@ -76,7 +85,8 @@ public final class ChatPresentationData {
             largeEmoji: self.largeEmoji,
             chatBubbleCorners: self.chatBubbleCorners,
             animatedEmojiScale: self.animatedEmojiScale,
-            isPreview: self.isPreview
+            isPreview: self.isPreview,
+            codeFontSelection: self.codeFontSelection
         )
     }
 }

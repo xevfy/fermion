@@ -1885,6 +1885,12 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
             }
         }
         
+        if let shot = item.fermionShot {
+            hasAvatar = shot.reserveAvatarSpace
+            if let showAuthor = shot.showAuthor {
+                displayAuthorInfo = showAuthor && !mergedTop.merged && effectiveAuthor != nil
+            }
+        }
         avatarInset = hasAvatar ? layoutConstants.avatarInset : 0.0
         if isSidePanelOpen {
             avatarInset = 0.0
@@ -2031,6 +2037,9 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
             }
         } else {
             tmpWidth = layoutConstants.bubble.maximumWidthFill.widthFor(baseWidth)
+            if FermionSettings.shared.value(.wideMessages) {
+                tmpWidth = max(tmpWidth, floor(baseWidth - 12.0))
+            }
             if ((needsShareButton && !isSidePanelOpen) || isAd) && tmpWidth + 32.0 > baseWidth {
                 tmpWidth = baseWidth - 32.0
             }

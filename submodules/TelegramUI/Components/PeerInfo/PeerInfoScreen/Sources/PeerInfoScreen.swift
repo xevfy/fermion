@@ -191,6 +191,7 @@ enum PeerInfoSettingsSection {
     case stars
     case ton
     case wallet
+    case fermion
 }
 
 enum PeerInfoReportType {
@@ -2080,9 +2081,9 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
                     return
                 }
                 var actions: [ContextMenuAction] = []
-                if copyPhone, let phone = user.phone, !phone.isEmpty {
+                if copyPhone, !FermionSettings.shared.hidePhoneNumber, let phone = user.phone, !phone.isEmpty {
                     actions.append(ContextMenuAction(content: .text(title: strongSelf.presentationData.strings.Settings_CopyPhoneNumber, accessibilityLabel: strongSelf.presentationData.strings.Settings_CopyPhoneNumber), action: { [weak self] in
-                        if let strongSelf = self {
+                        if let strongSelf = self, !FermionSettings.shared.hidePhoneNumber {
                             UIPasteboard.general.string = formatPhoneNumber(context: strongSelf.context, number: phone)
                             
                             let presentationData = strongSelf.context.sharedContext.currentPresentationData.with { $0 }
@@ -2102,6 +2103,9 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
                     }))
                 }
                 
+                guard !actions.isEmpty else {
+                    return
+                }
                 let contextMenuController = makeContextMenuController(actions: actions)
                 strongSelf.controller?.present(contextMenuController, in: .window(.root), with: ContextMenuControllerPresentationArguments(sourceNodeAndRect: { [weak self] in
                     if let strongSelf = self {
@@ -6387,6 +6391,7 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
     
     private(set) var presentationData: PresentationData
     private var presentationDataDisposable: Disposable?
+    private var fermionDisposable: Disposable?
     private let cachedDataPromise = Promise<CachedPeerData?>()
     
     private let accountsAndPeers = Promise<((AccountContext, EnginePeer)?, [(AccountContext, EnginePeer, Int32)])>()
@@ -6765,6 +6770,13 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
             presentationDataSignal = context.sharedContext.presentationData
         }
         
+        self.fermionDisposable = (FermionSettings.shared.changes
+        |> deliverOnMainQueue).startStrict(next: { [weak self] in
+            if let self = self, self.isNodeLoaded {
+                self.requestLayout(transition: .immediate)
+            }
+        })
+
         self.presentationDataDisposable = (presentationDataSignal
         |> deliverOnMainQueue).startStrict(next: { [weak self] presentationData in
             if let strongSelf = self {
@@ -6831,13 +6843,14 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
     deinit {
         self.readyInternalDisposable?.dispose()
         self.presentationDataDisposable?.dispose()
+        self.fermionDisposable?.dispose()
         self.accountsAndPeersDisposable?.dispose()
         self.tabBarItemDisposable?.dispose()
     }
     
     override public func loadDisplayNode() {
         var initialPaneKey: PeerInfoPaneKey?
-        if self.switchToRecommendedChannels {
+        if self.switchToRecommendedChannels && !FermionSettings.shared.hideSimilarChannels {
             initialPaneKey = .similarChannels
         } else if let _ = self.switchToGiftsTarget {
             initialPaneKey = .gifts

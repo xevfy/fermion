@@ -244,7 +244,8 @@ public final class ChatMessageAttachedContentNode: ASDisplayNode {
             
             let nameColors: PeerNameColors.Colors?
             var giftEmojiFileId: Int64?
-            switch author?.nameColor {
+            let simpleQuotes = FermionSettings.shared.value(.simpleQuotes)
+            switch (simpleQuotes ? nil : author?.nameColor) {
             case let .preset(nameColor):
                 nameColors = context.peerNameColors.get(nameColor, dark: presentationData.theme.theme.overallDarkAppearance)
             case let .collectible(collectibleColor):
@@ -1599,7 +1600,7 @@ public final class ChatMessageAttachedContentNode: ASDisplayNode {
                             var pattern: MessageInlineBlockBackgroundView.Pattern?
                             if let _ = message.media.first(where: { $0 is TelegramMediaPoll }) {
                                 
-                            } else if let backgroundEmojiId = author?.backgroundEmojiId {
+                            } else if !simpleQuotes, let backgroundEmojiId = author?.backgroundEmojiId {
                                 pattern = MessageInlineBlockBackgroundView.Pattern(
                                     context: context,
                                     fileId: backgroundEmojiId,

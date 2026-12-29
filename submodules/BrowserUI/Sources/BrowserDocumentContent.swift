@@ -51,7 +51,12 @@ final class BrowserDocumentContent: UIView, BrowserContent, WKNavigationDelegate
         self.presentationData = presentationData
         self.file = file
         
+        let isSvg = BrowserScreen.isSvgDocument(file.media)
         let configuration = WKWebViewConfiguration()
+        if isSvg {
+            configuration.defaultWebpagePreferences.allowsContentJavaScript = false
+            configuration.websiteDataStore = .nonPersistent()
+        }
         self.webView = WKWebView(frame: CGRect(), configuration: configuration)
         self.webView.allowsLinkPreview = true
         
@@ -59,8 +64,9 @@ final class BrowserDocumentContent: UIView, BrowserContent, WKNavigationDelegate
             self.webView.scrollView.contentInsetAdjustmentBehavior = .never
         }
         
-        var title: String = "file"
+        var title: String = file.media.fileName ?? (isSvg ? "SVG" : "file")
         var url = ""
+        var svgPath: String?
         if let path = self.context.engine.resources.completedResourcePath(id: EngineMediaResource.Id(file.media.resource.id)) {
             var updatedPath = path
             if let fileName = file.media.fileName {
@@ -73,7 +79,9 @@ final class BrowserDocumentContent: UIView, BrowserContent, WKNavigationDelegate
 
             let updatedUrl = URL(fileURLWithPath: updatedPath)
             let request = URLRequest(url: updatedUrl)
-            if updatedPath.lowercased().hasSuffix(".txt"), let data = try? Data(contentsOf: updatedUrl) {
+            if isSvg {
+                svgPath = updatedPath
+            } else if updatedPath.lowercased().hasSuffix(".txt"), let data = try? Data(contentsOf: updatedUrl) {
                 self.webView.load(data, mimeType: "text/plain", characterEncodingName: "UTF-8", baseURL: URL(string: "http://localhost")!)
             } else {
                 self.webView.load(request)
@@ -95,6 +103,34 @@ final class BrowserDocumentContent: UIView, BrowserContent, WKNavigationDelegate
             self.webView.underPageBackgroundColor = presentationData.theme.list.plainBackgroundColor
         }
         self.addSubview(self.webView)
+
+        if isSvg {
+            let path = svgPath
+            let russian = presentationData.strings.baseLanguageCode == "ru"
+            let message = russian ? "Не удалось открыть SVG." : "Couldn’t open SVG."
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let payload = path.flatMap { Self.svgImagePayload(path: $0) }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    // SVG is used solely as an image. The document may load only
+                    // embedded image data and the generated stylesheet.
+                    let image = payload.map { "<img alt=\"SVG\" src=\"data:image/svg+xml;base64,\($0)\">" }
+                    let body = image ?? "<p>\(message)</p>"
+                    let html = """
+                    <!DOCTYPE html><html><head><meta charset="UTF-8">
+                    <meta name="viewport" content="width=device-width, initial-scale=1">
+                    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
+                    <style>
+                    :root { color-scheme: light dark; }
+                    body { margin: 0; min-height: 100vh; display: grid; place-items: center; font: 16px -apple-system; }
+                    img { max-width: 100vw; max-height: 95vh; object-fit: contain; }
+                    </style></head><body>\(body)</body></html>
+                    """
+                    self.webView.loadHTMLString(html, baseURL: nil)
+                }
+            }
+        }
+
         
         self.webView.interactiveTransitionGestureRecognizerTest = { [weak self] point in
             if let self {
@@ -108,6 +144,16 @@ final class BrowserDocumentContent: UIView, BrowserContent, WKNavigationDelegate
         }
     }
     
+    private static func svgImagePayload(path: String) -> String? {
+        let maxBytes = 2 * 1024 * 1024
+        guard let file = try? FileHandle(forReadingFrom: URL(fileURLWithPath: path)) else { return nil }
+        defer { try? file.close() }
+        guard let length = try? file.seekToEnd(), length > 0, length <= UInt64(maxBytes),
+              (try? file.seek(toOffset: 0)) != nil,
+              let data = try? file.read(upToCount: maxBytes + 1), data.count == Int(length) else { return nil }
+        return data.base64EncodedString()
+    }
+
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }

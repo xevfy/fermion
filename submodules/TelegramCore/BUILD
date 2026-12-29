@@ -17,6 +17,7 @@ swift_library(
         "//submodules/MediaPreuploadRegistry:MediaPreuploadRegistry",
         "//submodules/WebProxyTransport:WebProxyTransport",
         "//submodules/SSignalKit/SwiftSignalKit:SwiftSignalKit",
+        "//submodules/sqlcipher:sqlcipher",
         "//submodules/Postbox:Postbox",
         "//submodules/CloudData:CloudData",
         "//submodules/EncryptionProvider:EncryptionProvider",
@@ -30,6 +31,7 @@ swift_library(
         "//submodules/TelegramCore/FlatBuffers",
         "//submodules/TelegramCore/FlatSerialization",
         "//submodules/MurMurHash32",
+        "@fermion_libxray//:LibXray",
     ],
     visibility = [
         "//visibility:public",

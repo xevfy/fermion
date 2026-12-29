@@ -238,10 +238,11 @@ func openChatMessageImpl(_ params: OpenChatMessageParams) -> Bool {
                     let controller = params.context.sharedContext.makeShareController(context: params.context, params: ShareControllerParams(subject: .media(.standalone(media: file), nil), immediateExternalShare: true))
                     params.present(controller, nil, .window(.root))
                 } else if let rootController = params.navigationController?.view.window?.rootViewController {
+                    let isSvg = BrowserScreen.isSvgDocument(file)
                     let proceed = {
                         let canShare = !params.message.isCopyProtected() && !params.copyProtected
                         var useBrowserScreen = false
-                        if BrowserScreen.supportedDocumentMimeTypes.contains(file.mimeType) {
+                        if isSvg || BrowserScreen.supportedDocumentMimeTypes.contains(file.mimeType) {
                             useBrowserScreen = true
                         } else if let fileName = file.fileName as? NSString, BrowserScreen.supportedDocumentExtensions.contains(fileName.pathExtension.lowercased())  {
                             useBrowserScreen = true
@@ -279,12 +280,7 @@ func openChatMessageImpl(_ params: OpenChatMessageParams) -> Bool {
                             presentDocumentPreviewController(rootController: rootController, theme: presentationData.theme, strings: presentationData.strings, postbox: params.context.account.postbox, file: file, canShare: canShare)
                         }
                     }
-                    if file.mimeType.contains("image/svg") {
-                        let presentationData = params.context.sharedContext.currentPresentationData.with { $0 }
-                        params.present(textAlertController(context: params.context, title: nil, text: presentationData.strings.OpenFile_PotentiallyDangerousContentAlert, actions: [TextAlertAction(type: .genericAction, title: presentationData.strings.Common_Cancel, action: {}), TextAlertAction(type: .defaultAction, title: presentationData.strings.OpenFile_Proceed, action: { proceed() })] ), nil, .window(.root))
-                    } else {
-                        proceed()
-                    }
+                    proceed()
                 }
                 return true
             case let .audio(file):

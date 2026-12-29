@@ -68,6 +68,22 @@ func saveMediaToFiles(context: AccountContext, fileReference: FileMediaReference
             break
         case let .data(data):
             if data.isComplete {
+                if !fileReference.media.isMusic {
+                    let fileName = fileReference.media.fileName.flatMap(sanitizedFileNameComponent) ?? "Telegram file"
+                    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+                    let url = directory.appendingPathComponent(fileName)
+                    do {
+                        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+                        try FileManager.default.copyItem(at: URL(fileURLWithPath: data.path), to: url)
+                        let controller = legacyICloudFilePicker(theme: presentationData.theme, mode: .export, url: url, documentTypes: [], forceDarkTheme: false, dismissed: {
+                            try? FileManager.default.removeItem(at: directory)
+                        }, completion: { _ in })
+                        present(controller, nil)
+                    } catch {
+                        try? FileManager.default.removeItem(at: directory)
+                    }
+                    return
+                }
                 var symlinkPath = data.path + ".mp3"
                 try? FileManager.default.removeItem(atPath: symlinkPath)
                 let _ = try? FileManager.default.linkItem(atPath: data.path, toPath: symlinkPath)

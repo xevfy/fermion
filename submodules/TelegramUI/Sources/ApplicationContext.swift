@@ -154,6 +154,7 @@ final class AuthorizedApplicationContext {
     private var showCallsTab: Bool
     private var showCallsTabDisposable: Disposable?
     private var enablePostboxTransactionsDiposable: Disposable?
+    private var fermionProxyRulesDisposable: Disposable?
     
     init(sharedApplicationContext: SharedApplicationContext, mainWindow: Window1, context: AccountContextImpl, accountManager: AccountManager<TelegramAccountManagerTypes>, showCallsTab: Bool, reinitializedNotificationSettings: @escaping () -> Void) {
         self.sharedApplicationContext = sharedApplicationContext
@@ -590,10 +591,8 @@ final class AuthorizedApplicationContext {
             }
             
             strongSelf.currentAppUpdateInfo = appUpdateInfo
-            if let appUpdateInfo = appUpdateInfo {
-                let controller = updateInfoController(context: strongSelf.context, appUpdateInfo: appUpdateInfo)
-                strongSelf.mainWindow.present(controller, on: .update)
-            }
+            // Fermion: never show Telegram's server-forced update screen.
+            let _ = appUpdateInfo
         }))
         
         if #available(iOS 10.0, *) {
@@ -819,6 +818,7 @@ final class AuthorizedApplicationContext {
             }
         })
         
+        self.fermionProxyRulesDisposable = monitorFermionProxyRules(accountManager: accountManager)
         self.rootController.setForceInCallStatusBar((self.context.sharedContext as! SharedAccountContextImpl).currentCallStatusBarNode)
         if let groupCallController = self.context.sharedContext.currentGroupCallController as? VoiceChatController {
             if let overlayController = groupCallController.currentOverlayController {
@@ -830,6 +830,7 @@ final class AuthorizedApplicationContext {
     
     deinit {
         self.context.account.postbox.clearCaches()
+        self.fermionProxyRulesDisposable?.dispose()
         self.context.account.shouldKeepOnlinePresence.set(.single(false))
         self.context.account.shouldBeServiceTaskMaster.set(.single(.never))
         self.loggedOutDisposable.dispose()
@@ -865,7 +866,11 @@ final class AuthorizedApplicationContext {
             guard let strongSelf = self else {
                 return
             }
-            let _ = strongSelf.context.sharedContext.callManager?.requestCall(context: strongSelf.context, peerId: peerId, isVideo: isVideo, endCurrentIfAny: false)
+            if FermionSettings.shared.value(.confirmCalls) {
+                strongSelf.context.requestCall(peerId: peerId, isVideo: isVideo, completion: {})
+            } else {
+                let _ = strongSelf.context.sharedContext.callManager?.requestCall(context: strongSelf.context, peerId: peerId, isVideo: isVideo, endCurrentIfAny: false)
+            }
         }))
     }
     

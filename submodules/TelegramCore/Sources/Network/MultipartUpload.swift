@@ -150,10 +150,13 @@ private final class MultipartUploadManager {
         arc4random_buf(&fileId, 8)
         self.fileId = fileId
         
+        let canBoost = encryptionKey == nil
+            && !forceNoBigParts && (hintFileIsLarge || (hintFileSize ?? 0) >= 10 * 1024 * 1024)
+            && FermionSettings.shared.value(.networkSpeedBoost)
         if increaseParallelParts {
             self.parallelParts = 30
         } else {
-            self.parallelParts = 3
+            self.parallelParts = canBoost ? 6 : 3
         }
         
         self.forceNoBigParts = forceNoBigParts

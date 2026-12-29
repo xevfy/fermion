@@ -27,6 +27,7 @@ public final class BlockedPeersContext {
     
     private let account: Account
     private let subject: Subject
+    private let cacheFetchedBlockedUsers: Bool
     private var _state: BlockedPeersContextState {
         didSet {
             if self._state != oldValue {
@@ -40,12 +41,14 @@ public final class BlockedPeersContext {
     }
     
     private let disposable = MetaDisposable()
+    private var nextOffset: Int32 = 0
     
-    public init(account: Account, subject: Subject) {
+    public init(account: Account, subject: Subject, cacheFetchedBlockedUsers: Bool = false) {
         assert(Queue.mainQueue().isCurrent())
         
         self.account = account
         self.subject = subject
+        self.cacheFetchedBlockedUsers = cacheFetchedBlockedUsers
         
         self._state = BlockedPeersContextState(isLoadingMore: false, canLoadMore: true, totalCount: nil, peers: [])
         self._statePromise.set(.single(self._state))
@@ -67,23 +70,26 @@ public final class BlockedPeersContext {
         let postbox = self.account.postbox
         let accountPeerId = self.account.peerId
         
+        let subject = self.subject
+        let cacheFetchedBlockedUsers = self.cacheFetchedBlockedUsers
+        let offset = cacheFetchedBlockedUsers ? self.nextOffset : Int32(self._state.peers.count)
         var flags: Int32 = 0
         if case .stories = self.subject {
             flags |= 1 << 0
         }
         
         var limit: Int32 = 200
-        if self._state.peers.count > 0 {
+        if offset > 0 {
             limit = 100
         }
         
-        self.disposable.set((self.account.network.request(Api.functions.contacts.getBlocked(flags: flags, offset: Int32(self._state.peers.count), limit: limit))
+        self.disposable.set((self.account.network.request(Api.functions.contacts.getBlocked(flags: flags, offset: offset, limit: limit))
         |> retryRequestIfNotFrozen
-        |> mapToSignal { result -> Signal<(peers: [RenderedPeer], canLoadMore: Bool, totalCount: Int?), NoError> in
+        |> mapToSignal { result -> Signal<(peers: [RenderedPeer], canLoadMore: Bool, totalCount: Int?, loaded: Int), NoError> in
             guard let result else {
-                return .single((peers: [], canLoadMore: false, totalCount: 0))
+                return .single((peers: [], canLoadMore: false, totalCount: 0, loaded: 0))
             }
-            return postbox.transaction { transaction -> (peers: [RenderedPeer], canLoadMore: Bool, totalCount: Int?) in
+            return postbox.transaction { transaction -> (peers: [RenderedPeer], canLoadMore: Bool, totalCount: Int?, loaded: Int) in
                 switch result {
                     case let .blocked(blockedData):
                         let (blocked, chats, users) = (blockedData.blocked, blockedData.chats, blockedData.users)
@@ -101,7 +107,14 @@ public final class BlockedPeersContext {
                             }
                         }
 
-                        return (renderedPeers, false, nil)
+                        if cacheFetchedBlockedUsers, case .blocked = subject {
+                            let userIds = Set(renderedPeers.map(\.peerId).filter { $0.namespace == Namespaces.Peer.CloudUser })
+                            transaction.updatePeerCachedData(peerIds: userIds, update: { _, current in
+                                let user = current as? CachedUserData ?? CachedUserData()
+                                return user.isBlocked ? user : user.withUpdatedIsBlocked(true)
+                            })
+                        }
+                        return (renderedPeers, false, nil, blocked.count)
                     case let .blockedSlice(blockedSliceData):
                         let (count, blocked, chats, users) = (blockedSliceData.count, blockedSliceData.blocked, blockedSliceData.chats, blockedSliceData.users)
                         let parsedPeers = AccumulatedPeers(transaction: transaction, chats: chats, users: users)
@@ -118,15 +131,23 @@ public final class BlockedPeersContext {
                             }
                         }
 
-                        return (renderedPeers, true, Int(count))
+                        if cacheFetchedBlockedUsers, case .blocked = subject {
+                            let userIds = Set(renderedPeers.map(\.peerId).filter { $0.namespace == Namespaces.Peer.CloudUser })
+                            transaction.updatePeerCachedData(peerIds: userIds, update: { _, current in
+                                let user = current as? CachedUserData ?? CachedUserData()
+                                return user.isBlocked ? user : user.withUpdatedIsBlocked(true)
+                            })
+                        }
+                        return (renderedPeers, !blocked.isEmpty, Int(count), blocked.count)
                 }
             }
         }
-        |> deliverOnMainQueue).start(next: { [weak self] (peers, canLoadMore, totalCount) in
+        |> deliverOnMainQueue).start(next: { [weak self] (peers, canLoadMore, totalCount, loaded) in
             guard let strongSelf = self else {
                 return
             }
             
+            strongSelf.nextOffset += Int32(clamping: loaded)
             var mergedPeers = strongSelf._state.peers
             var existingPeerIds = Set(mergedPeers.map { $0.peerId })
             for peer in peers {

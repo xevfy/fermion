@@ -485,7 +485,7 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
                 hasAvatar = false
             }
             
-            if hasAvatar {
+            if item.fermionShot?.reserveAvatarSpace ?? hasAvatar {
                 avatarInset = layoutConstants.avatarInset
             } else {
                 avatarInset = 0.0

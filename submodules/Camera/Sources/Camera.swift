@@ -42,6 +42,8 @@ public enum Camera {
         public let preferLowerFramerate: Bool
         public let reportAudioLevel: Bool
         public let isRoundVideo: Bool
+        public let prefer60Fps: Bool
+        public let preferUltraWide: Bool
 
         public init(
             preset: Preset,
@@ -53,7 +55,9 @@ public enum Camera {
             preferWide: Bool = false,
             preferLowerFramerate: Bool = false,
             reportAudioLevel: Bool = false,
-            isRoundVideo: Bool = false
+            isRoundVideo: Bool = false,
+            prefer60Fps: Bool = false,
+            preferUltraWide: Bool = false
         ) {
             self.preset = preset
             self.position = position
@@ -65,6 +69,22 @@ public enum Camera {
             self.preferLowerFramerate = preferLowerFramerate
             self.reportAudioLevel = reportAudioLevel
             self.isRoundVideo = isRoundVideo
+            self.prefer60Fps = prefer60Fps
+            self.preferUltraWide = preferUltraWide
+        }
+    }
+
+    public struct ZoomRange: Equatable {
+        public let minimum: CGFloat
+        public let maximum: CGFloat
+        public let factor: CGFloat
+        public let neutral: CGFloat
+
+        public init(minimum: CGFloat, maximum: CGFloat, factor: CGFloat, neutral: CGFloat) {
+            self.minimum = minimum
+            self.maximum = maximum
+            self.factor = factor
+            self.neutral = neutral
         }
     }
 
@@ -73,6 +93,10 @@ public enum Camera {
         case position
         case dualCamera
     }
+}
+
+public extension CameraProtocol {
+    var zoomRange: Signal<Camera.ZoomRange?, NoError> { .single(nil) }
 }
 
 public protocol CameraProtocol: AnyObject {
@@ -93,6 +117,7 @@ public protocol CameraProtocol: AnyObject {
     func focus(at point: CGPoint, autoFocus: Bool)
     func setFps(_ fps: Double)
     func setFlashMode(_ flashMode: Camera.FlashMode)
+    var zoomRange: Signal<Camera.ZoomRange?, NoError> { get }
     func setZoomLevel(_ zoomLevel: CGFloat)
     func setZoomDelta(_ zoomDelta: CGFloat)
     func rampZoom(_ zoomLevel: CGFloat, rate: CGFloat)

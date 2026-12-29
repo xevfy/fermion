@@ -553,6 +553,19 @@ final class ChatSendMessageContextScreenComponent: Component {
             }
             switch component.params {
             case let.sendMessage(sendMessage):
+                if let sendVideoAsFile = sendMessage.sendVideoAsFile {
+                    items.append(.action(ContextMenuActionItem(
+                        text: environment.strings.Attachment_SendAsFile,
+                        icon: { theme in
+                            generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/File"), color: theme.contextMenu.primaryColor)
+                        },
+                        action: { [weak self] _, _ in
+                            self?.animateOutToEmpty = true
+                            self?.environment?.controller()?.dismiss()
+                            sendVideoAsFile()
+                        }
+                    )))
+                }
                 if !reminders {
                     items.append(.action(ContextMenuActionItem(
                         id: AnyHashable("silent"),

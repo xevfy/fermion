@@ -51,6 +51,7 @@ func _internal_requestMessageSelectPollOption(account: Account, messageId: Messa
                 return .generic
             }
             |> mapToSignal { result -> Signal<TelegramMediaPoll?, RequestMessageSelectPollOptionError> in
+                account.stateManager.presenceAfterAction?.didSendMessage()
                 return account.postbox.transaction { transaction -> TelegramMediaPoll? in
                     var resultPoll: TelegramMediaPoll?
                     switch result {

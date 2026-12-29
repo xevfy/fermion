@@ -1118,6 +1118,9 @@ extension ChatControllerImpl {
                         }
                         if case .scheduledMessages = strongSelf.presentationInterfaceState.subject {
                         } else {
+                            if !postpone && !shouldDivert && scheduleTime == nil && forwardedMessages.isEmpty {
+                                strongSelf.fermionReadReplies(messages, queued: messageIds)
+                            }
                             strongSelf.chatDisplayNode.historyNode.scrollToEndOfHistory()
                             
                             if shouldOpenScheduledMessages {
@@ -4868,6 +4871,9 @@ extension ChatControllerImpl {
             return self
         }, statuses: ChatPanelInterfaceInteractionStatuses(editingMessage: self.editingMessage.get(), startingBot: self.startingBot.get(), unblockingPeer: self.unblockingPeer.get(), searching: self.searching.get(), loadingMessage: self.loadingMessage.get(), inlineSearch: self.performingInlineSearch.get()))
         
+        interfaceInteraction.openMessageShot = { [weak self] in
+            self?.openFermionMessageShot()
+        }
         self.interfaceInteraction = interfaceInteraction
         
         if let search = self.focusOnSearchAfterAppearance {

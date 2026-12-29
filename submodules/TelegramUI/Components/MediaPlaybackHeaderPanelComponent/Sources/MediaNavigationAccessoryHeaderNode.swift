@@ -182,6 +182,7 @@ public final class MediaNavigationAccessoryHeaderNode: ASDisplayNode, ASScrollVi
     public var togglePlayPause: (() -> Void)?
     public var playPrevious: (() -> Void)?
     public var playNext: (() -> Void)?
+    var seekNoteBy: ((Double) -> Void)?
     
     public var getController: (() -> ViewController?)?
     public var presentInGlobalOverlay: ((ViewController) -> Void)?
@@ -578,7 +579,22 @@ public final class MediaNavigationAccessoryHeaderNode: ASDisplayNode, ASScrollVi
             })))
         }
 
-        return .single(ContextController.Items(content: .twoLists(presetItems, [sliderItem])))
+        var controls = [sliderItem]
+        if let seekNoteBy = self.seekNoteBy {
+            let russian = self.strings.baseLanguageCode == "ru"
+            let steps: [(String, Double)] = [
+                (russian ? "Назад на 5 секунд" : "Back 5 seconds", -5.0),
+                (russian ? "Вперёд на 5 секунд" : "Forward 5 seconds", 5.0)
+            ]
+            for (title, offset) in steps {
+                controls.append(.action(ContextMenuActionItem(text: title, icon: { _ in nil }, action: { _, dismiss in
+                    scheduleTooltip(nil)
+                    seekNoteBy(offset)
+                    dismiss(.default)
+                })))
+            }
+        }
+        return .single(ContextController.Items(content: .twoLists(presetItems, controls)))
     }
     
     private func openRateMenu(sourceNode: ASDisplayNode, gesture: ContextGesture?) {

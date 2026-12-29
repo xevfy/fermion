@@ -1434,6 +1434,14 @@ final class AttachmentPanel: ASDisplayNode, ASScrollViewDelegate, ASGestureRecog
                         return
                     }
 
+                    let sendVideoAsFile: (() -> Void)?
+                    if strongSelf.controller?.mediaPickerContext?.canSendVideoAsFile == true {
+                        sendVideoAsFile = { [weak strongSelf] in
+                            strongSelf?.controller?.mediaPickerContext?.sendVideoAsFile()
+                        }
+                    } else {
+                        sendVideoAsFile = nil
+                    }
                     let controller = makeChatSendMessageActionSheetController(
                         initialData: initialData,
                         context: strongSelf.context,
@@ -1456,7 +1464,8 @@ final class AttachmentPanel: ASDisplayNode, ASScrollViewDelegate, ASGestureRecog
                             currentPrice: currentPrice,
                             hasTimers: hasTimers,
                             sendPaidMessageStars: strongSelf.presentationInterfaceState.sendPaidMessageStars,
-                            isMonoforum: strongSelf.presentationInterfaceState.renderedPeer?.peer?.isMonoForum ?? false
+                            isMonoforum: strongSelf.presentationInterfaceState.renderedPeer?.peer?.isMonoForum ?? false,
+                            sendVideoAsFile: sendVideoAsFile
                         )),
                         hasEntityKeyboard: hasEntityKeyboard,
                         gesture: gesture,

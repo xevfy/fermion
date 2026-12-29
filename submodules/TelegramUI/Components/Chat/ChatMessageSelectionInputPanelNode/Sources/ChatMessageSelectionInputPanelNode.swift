@@ -123,6 +123,10 @@ private final class GlassButtonView: UIView {
         }
     }
     
+    func setSystemIcon(_ name: String) {
+        self.iconView.image = UIImage(systemName: name)?.withRenderingMode(.alwaysTemplate)
+    }
+
     override init(frame: CGRect) {
         self.backgroundView = GlassBackgroundView()
         
@@ -180,6 +184,7 @@ private final class GlassButtonView: UIView {
 public final class ChatMessageSelectionInputPanelNode: ChatInputPanelNode {
     private let deleteButton: GlassButtonView
     private let reportButton: GlassButtonView
+    private let shotButton = GlassButtonView()
     private let forwardButton: GlassButtonView
     private let shareButton: GlassButtonView
     private let tagButton: GlassButtonView
@@ -247,6 +252,11 @@ public final class ChatMessageSelectionInputPanelNode: ChatInputPanelNode {
         self.view.addSubview(self.deleteButton)
         self.view.addSubview(self.reportButton)
         self.view.addSubview(self.forwardButton)
+        self.view.addSubview(self.shotButton)
+        self.shotButton.setSystemIcon("camera")
+        self.shotButton.isAccessibilityElement = true
+        self.shotButton.accessibilityLabel = strings.baseLanguageCode == "ru" ? "Снимок сообщений" : "Message screenshot"
+        self.shotButton.button.addTarget(self, action: #selector(self.shotButtonPressed), for: .touchUpInside)
         self.view.addSubview(self.shareButton)
         self.view.addSubview(self.tagButton)
         self.view.addSubview(self.tagEditButton)
@@ -304,6 +314,10 @@ public final class ChatMessageSelectionInputPanelNode: ChatInputPanelNode {
         self.interfaceInteraction?.reportSelectedMessages()
     }
     
+    @objc private func shotButtonPressed() {
+        self.interfaceInteraction?.openMessageShot?()
+    }
+
     @objc private func forwardButtonPressed() {
         if let _ = self.presentationInterfaceState?.renderedPeer?.peer as? TelegramSecretChat {
             return
@@ -526,7 +540,7 @@ public final class ChatMessageSelectionInputPanelNode: ChatInputPanelNode {
             tagButton = self.tagEditButton
         }
         
-        let buttons: [GlassButtonView]
+        var buttons: [GlassButtonView]
         if self.reportButton.isHidden {
             if let tagButton {
                 buttons = [
@@ -578,6 +592,12 @@ public final class ChatMessageSelectionInputPanelNode: ChatInputPanelNode {
             }
         }
         
+        self.shotButton.isHidden = self.peerMedia || self.interfaceInteraction?.openMessageShot == nil
+        self.shotButton.isEnabled = !self.selectedMessages.isEmpty
+        if !self.shotButton.isHidden {
+            buttons.insert(self.shotButton, at: buttons.count - 1)
+        }
+
         let buttonSize = CGSize(width: 40.0, height: 40.0)
         
         let availableWidth = width - leftInset - rightInset

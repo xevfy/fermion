@@ -1,6 +1,7 @@
 import Foundation
 import UIKit
 import Display
+import ChatMessageItemView
 import AsyncDisplayKit
 import SwiftSignalKit
 import TelegramCore
@@ -21,7 +22,7 @@ struct ChatPreviewMessageItem: Equatable {
         } else if (lhs.reply == nil) != (rhs.reply == nil) {
             return false
         }
-        if lhs.text != rhs.text {
+        if lhs.text != rhs.text || lhs.entities != rhs.entities || lhs.edited != rhs.edited {
             return false
         }
         if lhs.nameColor != rhs.nameColor {
@@ -38,6 +39,8 @@ struct ChatPreviewMessageItem: Equatable {
     let text: String
     let nameColor: PeerColor
     let backgroundEmojiId: Int64?
+    var entities: [MessageTextEntity] = []
+    var edited = false
 }
 
 class ThemeSettingsChatPreviewItem: ListViewItem, ItemListItem {
@@ -134,6 +137,30 @@ class ThemeSettingsChatPreviewItemNode: ListViewItemNode {
         self.disposable.dispose()
     }
     
+    func renderFermionSample(_ item: ThemeSettingsChatPreviewItem, width: CGFloat, showStatus: Bool, deletedStyle: Int, avatar: UIView?) -> CGFloat {
+        let inset: CGFloat = avatar == nil ? 0 : 38
+        let params = ListViewItemLayoutParams(width: width, leftInset: inset, rightInset: 0, availableHeight: 640)
+        let (layout, apply) = asyncLayout()(item, params, itemListNeighbors(item: item, topFacet: nil, bottomFacet: nil))
+        contentSize = layout.contentSize
+        frame = CGRect(origin: .zero, size: layout.contentSize)
+        apply()
+        maskNode.isHidden = true
+        topStripeNode.isHidden = true
+        bottomStripeNode.isHidden = true
+        for (index, node) in (messageNodes ?? []).enumerated() {
+            let removed = deletedStyle > 0 && index == 1
+            if removed { node.alpha = 0.64 }
+            if !showStatus || (removed && deletedStyle == 1) {
+                (node as? ChatMessageItemView)?.getStatusNode()?.isHidden = true
+            }
+        }
+        if let avatar, let first = messageNodes?.last {
+            avatar.frame = CGRect(x: 8, y: max(4, first.frame.height - 30), width: 32, height: 32)
+            view.addSubview(avatar)
+        }
+        return layout.contentSize.height
+    }
+
     func asyncLayout() -> (_ item: ThemeSettingsChatPreviewItem, _ params: ListViewItemLayoutParams, _ neighbors: ItemListNeighbors) -> (ListViewItemNodeLayout, () -> Void) {
         let currentNodes = self.messageNodes
 
@@ -162,7 +189,15 @@ class ThemeSettingsChatPreviewItemNode: ListViewItemNode {
                     messages[replyMessageId] = EngineRawMessage(stableId: 3, stableVersion: 0, id: replyMessageId, globallyUniqueId: nil, groupingKey: nil, groupInfo: nil, threadId: nil, timestamp: 66000, flags: [.Incoming], tags: [], globalTags: [], localTags: [], customTags: [], forwardInfo: nil, author: peers[peerId], text: text, attributes: [], media: [], peers: peers, associatedMessages: EngineSimpleDictionary(), associatedMessageIds: [], associatedMedia: [:], associatedThreadInfo: nil, associatedStories: [:])
                 }
                 
-                let message = EngineRawMessage(stableId: 1, stableVersion: 0, id: EngineMessage.Id(peerId: messageItem.outgoing ? otherPeerId : peerId, namespace: 0, id: 1), globallyUniqueId: nil, groupingKey: nil, groupInfo: nil, threadId: nil, timestamp: 66000, flags: messageItem.outgoing ? [] : [.Incoming], tags: [], globalTags: [], localTags: [], customTags: [], forwardInfo: nil, author: messageItem.outgoing ? TelegramUser(id: otherPeerId, accessHash: nil, firstName: "", lastName: "", username: nil, phone: nil, photo: [], botInfo: nil, restrictionInfo: nil, flags: [], emojiStatus: nil, usernames: [], storiesHidden: nil, nameColor: nil, backgroundEmojiId: nil, profileColor: nil, profileBackgroundEmojiId: nil, subscriberCount: nil, verificationIconFileId: nil) : nil, text: messageItem.text, attributes: messageItem.reply != nil ? [ReplyMessageAttribute(messageId: replyMessageId, threadMessageId: nil, quote: nil, isQuote: false, innerSubject: nil)] : [], media: [], peers: peers, associatedMessages: messages, associatedMessageIds: [], associatedMedia: [:], associatedThreadInfo: nil, associatedStories: [:])
+                var attributes: [EngineMessage.Attribute] = []
+                if messageItem.reply != nil {
+                    attributes.append(ReplyMessageAttribute(messageId: replyMessageId, threadMessageId: nil, quote: nil, isQuote: false, innerSubject: nil))
+                }
+                if messageItem.edited { attributes.append(EditedMessageAttribute(date: 66030, isHidden: false)) }
+                if !messageItem.entities.isEmpty {
+                    attributes.append(TextEntitiesMessageAttribute(entities: messageItem.entities))
+                }
+                let message = EngineRawMessage(stableId: 1, stableVersion: 0, id: EngineMessage.Id(peerId: messageItem.outgoing ? otherPeerId : peerId, namespace: 0, id: 1), globallyUniqueId: nil, groupingKey: nil, groupInfo: nil, threadId: nil, timestamp: 66000, flags: messageItem.outgoing ? [] : [.Incoming], tags: [], globalTags: [], localTags: [], customTags: [], forwardInfo: nil, author: messageItem.outgoing ? TelegramUser(id: otherPeerId, accessHash: nil, firstName: "", lastName: "", username: nil, phone: nil, photo: [], botInfo: nil, restrictionInfo: nil, flags: [], emojiStatus: nil, usernames: [], storiesHidden: nil, nameColor: nil, backgroundEmojiId: nil, profileColor: nil, profileBackgroundEmojiId: nil, subscriberCount: nil, verificationIconFileId: nil) : nil, text: messageItem.text, attributes: attributes, media: [], peers: peers, associatedMessages: messages, associatedMessageIds: [], associatedMedia: [:], associatedThreadInfo: nil, associatedStories: [:])
                 items.append(item.context.sharedContext.makeChatMessagePreviewItem(context: item.context, messages: [message], theme: item.componentTheme, strings: item.strings, wallpaper: item.wallpaper, fontSize: item.fontSize, chatBubbleCorners: item.chatBubbleCorners, dateTimeFormat: item.dateTimeFormat, nameOrder: item.nameDisplayOrder, forcedResourceStatus: nil, tapMessage: nil, clickThroughMessage: nil, backgroundNode: currentBackgroundNode, availableReactions: nil, accountPeer: nil, isCentered: false, isPreview: true, isStandalone: false, rank: nil, rankRole: nil, isGiftMessageComposerPreview: false))
             }
             

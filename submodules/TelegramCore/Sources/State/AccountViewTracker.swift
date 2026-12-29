@@ -944,6 +944,9 @@ public final class AccountViewTracker {
     
     public func updateSeenLiveLocationForMessageIds(messageIds: Set<MessageId>) {
         self.queue.async { [self] in
+            guard !FermionSettings.shared.suppressMessageReads else {
+                return
+            }
             var addedMessageIds: [MessageId] = []
             let timestamp = Int32(CFAbsoluteTimeGetCurrent())
             for messageId in messageIds {
@@ -960,6 +963,9 @@ public final class AccountViewTracker {
                     
                     if let account = self.account {
                         let signal = (account.postbox.transaction { transaction -> Signal<Void, NoError> in
+                            guard !FermionSettings.shared.suppressMessageReads else {
+                                return .complete()
+                            }
                             if let peer = transaction.getPeer(peerId), let inputPeer = apiInputPeer(peer) {
                                 let request: Signal<Bool, MTRpcError>
                                 switch inputPeer {
@@ -1646,6 +1652,9 @@ public final class AccountViewTracker {
     
     public func updateMarkMentionsSeenForMessageIds(messageIds: Set<MessageId>) {
         self.queue.async {
+            guard !FermionSettings.shared.suppressMessageReads else {
+                return
+            }
             var addedMessageIds: [MessageId] = []
             for messageId in messageIds {
                 if !self.updatedSeenPersonalMessageIds.contains(messageId) {
@@ -1656,6 +1665,12 @@ public final class AccountViewTracker {
             if !addedMessageIds.isEmpty {
                 if let account = self.account {
                     let _ = (account.postbox.transaction { transaction -> Void in
+                        guard !FermionSettings.shared.suppressMessageReads else {
+                            self.queue.async {
+                                self.updatedSeenPersonalMessageIds.subtract(addedMessageIds)
+                            }
+                            return
+                        }
                         for id in addedMessageIds {
                             if let message = transaction.getMessage(id) {
                                 var consume = false
@@ -1753,6 +1768,9 @@ public final class AccountViewTracker {
             if !addedMessageIds.isEmpty {
                 if let account = self.account {
                     let _ = (account.postbox.transaction { transaction -> Void in
+                        guard !FermionSettings.shared.suppressMessageReads else {
+                            return
+                        }
                         for id in addedMessageIds {
                             if let _ = transaction.getMessage(id) {
                                 transaction.updateMessage(id, update: { currentMessage in

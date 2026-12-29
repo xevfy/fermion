@@ -553,6 +553,9 @@ func initializedNetwork(accountId: AccountRecordId, arguments: NetworkInitializa
             let baseTcpConnectionInterfaceFactory = context.makeTcpConnectionInterface
             let isAppExtension = Bundle.main.bundlePath.hasSuffix(".appex")
             let initialActiveServer = proxySettings?.effectiveActiveServer
+            if !isAppExtension {
+                FermionSubscriptionTunnel.shared.restoreIfSelected(initialActiveServer)
+            }
             let initialWebProxyConfiguration = initialActiveServer?.webProxyConfiguration
             WebProxyTransport.shared.apply(configuration: isAppExtension ? nil : initialWebProxyConfiguration)
             if initialActiveServer?.isWebProxy == true {
@@ -1065,6 +1068,9 @@ public final class Network: NSObject {
     }
 
     func updateProxySettings(_ activeServer: ProxyServerSettings?) {
+        if !self.isAppExtension {
+            FermionSubscriptionTunnel.shared.selectionChanged(activeServer)
+        }
         let webConfiguration = activeServer?.webProxyConfiguration
         WebProxyTransport.shared.apply(configuration: self.isAppExtension ? nil : webConfiguration)
         self.webProxyActive.set(activeServer?.isWebProxy == true)

@@ -288,6 +288,10 @@ private func mappedInsertEntries(context: AccountContext, chatLocation: ChatLoca
                 return ChatHistoryListViewInsertItem(index: entry.index, previousIndex: entry.previousIndex, stableId: entry.entry.stableId, item: item, directionHint: entry.directionHint)
             case let .UnreadEntry(_, presentationData):
                 return ChatHistoryListViewInsertItem(index: entry.index, previousIndex: entry.previousIndex, stableId: entry.entry.stableId, item: ChatUnreadItem(index: entry.entry.index, presentationData: presentationData, controllerInteraction: controllerInteraction, context: context), directionHint: entry.directionHint)
+            case let .fermionDeleted(index, presentationData, revision, showsTime):
+                let item = FermionDeletedMessageItem(index: index, revision: revision, showsTime: showsTime, presentationData: presentationData,
+                                                     context: context, controllerInteraction: controllerInteraction)
+                return ChatHistoryListViewInsertItem(index: entry.index, previousIndex: entry.previousIndex, stableId: entry.entry.stableId, item: item, directionHint: entry.directionHint)
             case let .ReplyCountEntry(_, isComments, count, presentationData):
                 return ChatHistoryListViewInsertItem(index: entry.index, previousIndex: entry.previousIndex, stableId: entry.entry.stableId, item: ChatReplyCountItem(index: entry.entry.index, isComments: isComments, count: count, presentationData: presentationData, context: context, controllerInteraction: controllerInteraction), directionHint: entry.directionHint)
             case let .ChatInfoEntry(data, presentationData):
@@ -343,6 +347,10 @@ private func mappedUpdateEntries(context: AccountContext, chatLocation: ChatLoca
                 return ChatHistoryListViewUpdateItem(index: entry.index, previousIndex: entry.previousIndex, stableId: entry.entry.stableId, item: item, directionHint: entry.directionHint)
             case let .UnreadEntry(_, presentationData):
                 return ChatHistoryListViewUpdateItem(index: entry.index, previousIndex: entry.previousIndex, stableId: entry.entry.stableId, item: ChatUnreadItem(index: entry.entry.index, presentationData: presentationData, controllerInteraction: controllerInteraction, context: context), directionHint: entry.directionHint)
+            case let .fermionDeleted(index, presentationData, revision, showsTime):
+                let item = FermionDeletedMessageItem(index: index, revision: revision, showsTime: showsTime, presentationData: presentationData,
+                                                     context: context, controllerInteraction: controllerInteraction)
+                return ChatHistoryListViewUpdateItem(index: entry.index, previousIndex: entry.previousIndex, stableId: entry.entry.stableId, item: item, directionHint: entry.directionHint)
             case let .ReplyCountEntry(_, isComments, count, presentationData):
                 return ChatHistoryListViewUpdateItem(index: entry.index, previousIndex: entry.previousIndex, stableId: entry.entry.stableId, item: ChatReplyCountItem(index: entry.entry.index, isComments: isComments, count: count, presentationData: presentationData, context: context, controllerInteraction: controllerInteraction), directionHint: entry.directionHint)
             case let .ChatInfoEntry(data, presentationData):
@@ -1102,6 +1110,7 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
         }
         
         self.messageMentionProcessingManager.process = { [weak self, weak context] messageIds in
+            guard !FermionSettings.shared.suppressMessageReads else { return }
             if let strongSelf = self {
                 if strongSelf.canReadHistoryValue {
                     context?.account.viewTracker.updateMarkMentionsSeenForMessageIds(messageIds: Set(messageIds.map(\.messageId)))
@@ -1112,7 +1121,7 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
         }
         
         self.unseenReactionsProcessingManager.process = { [weak self] messageIds in
-            guard let strongSelf = self else {
+            guard let strongSelf = self, !FermionSettings.shared.suppressMessageReads else {
                 return
             }
             if strongSelf.canReadHistoryValue && !strongSelf.suspendReadingReactions && !strongSelf.context.sharedContext.immediateExperimentalUISettings.skipReadHistory {
@@ -1960,7 +1969,61 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
             self.allAdMessagesPromise.get()
         )
         
-        let contentSettings = self.context.engine.data.subscribe(TelegramEngine.EngineData.Item.Configuration.ContentSettings())
+        let authorIds = ValuePromise<Set<PeerId>>([], ignoreRepeated: true)
+        let blockedAuthors: Signal<Set<PeerId>, NoError>
+        let chatNamespace = self.chatLocation.peerId?.namespace
+        if case .bubbles = mode, subject == nil,
+           chatNamespace == Namespaces.Peer.CloudGroup || chatNamespace == Namespaces.Peer.CloudChannel {
+            blockedAuthors = FermionSettings.shared.signal(.hideBlockedMessages)
+            |> deliverOnMainQueue
+            |> mapToSignal { [weak self] enabled -> Signal<Set<PeerId>, NoError> in
+                guard enabled, let self else { return .single([]) }
+                (self.context as? AccountContextImpl)?.loadFermionBlockedPeers()
+                let postbox = self.context.account.postbox
+                return authorIds.get() |> mapToSignal { ids -> Signal<Set<PeerId>, NoError> in
+                    guard !ids.isEmpty else { return .single([]) }
+                    let keys = ids.map { PostboxViewKey.cachedPeerData(peerId: $0) }
+                    return postbox.combinedView(keys: keys)
+                    |> map { views -> Set<PeerId> in
+                        var result: Set<PeerId> = []
+                        for id in ids {
+                            if let view = views.views[.cachedPeerData(peerId: id)] as? CachedPeerDataView,
+                               let user = view.cachedPeerData as? CachedUserData, user.isBlocked {
+                                result.insert(id)
+                            }
+                        }
+                        return result
+                    }
+                }
+            }
+            |> distinctUntilChanged
+        } else {
+            blockedAuthors = .single([])
+        }
+
+        let markerSettings: Signal<(Int, [FermionHistoryStore.DeletedMessage]), NoError>
+        if case .bubbles = mode, case let .peer(peerId) = self.chatLocation, subject == nil,
+           peerId.namespace != Namespaces.Peer.SecretChat, peerId != self.context.account.peerId {
+            let account = self.context.account.peerId
+            markerSettings = FermionSettings.shared.signal(.deletedMarkerStyle)
+            |> mapToSignal { style -> Signal<(Int, [FermionHistoryStore.DeletedMessage]), NoError> in
+                guard style == 1 || style == 2 else { return .single((0, [])) }
+                return FermionHistoryStore.shared.deletedMessageUpdates(account: account, peer: peerId)
+                |> map { messages in (style, messages) }
+            }
+        } else {
+            markerSettings = .single((0, []))
+        }
+
+        let filters = FermionFilterEngine.shared
+        let contentSettings = combineLatest(
+            self.context.engine.data.subscribe(TelegramEngine.EngineData.Item.Configuration.ContentSettings()),
+            filters.changes,
+            FermionSettings.shared.signal(.wideMessages),
+            FermionSettings.shared.signal(.simpleQuotes),
+            markerSettings,
+            blockedAuthors
+        ) |> map { settings, _, _, _, markers, blocked in (settings, markers, blocked) }
         
         let maxReadStoryId: Signal<Int32?, NoError>
         if let peerId = self.chatLocation.peerId, peerId.namespace == Namespaces.Peer.CloudUser {
@@ -2069,7 +2132,17 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
             chatThemes |> debug_measureTimeToFirstEvent(label: "chatHistoryNode_chatThemes"),
             deviceContactsNumbers |> debug_measureTimeToFirstEvent(label: "chatHistoryNode_deviceContactsNumbers"),
             contentSettings |> debug_measureTimeToFirstEvent(label: "chatHistoryNode_contentSettings")
-        ) |> debug_measureTimeToFirstEvent(label: "chatHistoryNode_firstChatHistoryTransition")).startStrict(next: { [weak self] update, chatPresentationData, selectedMessages, updatingMedia, networkType, preferredStoryHighQuality, animatedEmojiAndGiftStickers, additionalAnimatedEmojiStickers, customChannelDiscussionReadState, customThreadOutgoingReadState, availableReactions, availableMessageEffects, savedMessageTags, defaultReaction, accountPeer, accountCountry, suggestAudioTranscription, promises, topicAuthorId, translationState, maxReadStoryId, recommendedChannels, audioTranscriptionTrial, chatThemes, deviceContactsNumbers, contentSettings in
+        ) |> debug_measureTimeToFirstEvent(label: "chatHistoryNode_firstChatHistoryTransition")).startStrict(next: { [weak self] update, chatPresentationData, selectedMessages, updatingMedia, networkType, preferredStoryHighQuality, animatedEmojiAndGiftStickers, additionalAnimatedEmojiStickers, customChannelDiscussionReadState, customThreadOutgoingReadState, availableReactions, availableMessageEffects, savedMessageTags, defaultReaction, accountPeer, accountCountry, suggestAudioTranscription, promises, topicAuthorId, translationState, maxReadStoryId, recommendedChannels, audioTranscriptionTrial, chatThemes, deviceContactsNumbers, contentSettingsAndMarkers in
+            let (contentSettings, markers, blocked) = contentSettingsAndMarkers
+            if FermionSettings.shared.value(.hideBlockedMessages),
+               case .HistoryView(let view, _, _, _, _, _, _) = update.0 {
+                let ids = Set(view.entries.compactMap { entry -> PeerId? in
+                    guard let author = entry.message.author?.id, author.namespace == Namespaces.Peer.CloudUser else { return nil }
+                    return author
+                })
+                // Let the current transition complete before observing a new author set.
+                messageViewQueue.justDispatch { authorIds.set(ids) }
+            }
             let (animatedEmojiStickers, premiumGiftStickers, tonGiftStickers) = animatedEmojiAndGiftStickers
             let (historyAppearsCleared, pendingUnpinnedAllMessages, pendingRemovedMessages, currentlyPlayingMessageIdAndType, scrollToMessageId, chatHasBots, allAdMessages) = promises
             
@@ -2373,7 +2446,9 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
                     adMessage: allAdMessages.fixed,
                     dynamicAdMessages: allAdMessages.opportunistic,
                     isMusicPlaylist: isMusicPlaylist,
-                    pinToTopStableId: pinToTopStableId
+                    pinToTopStableId: pinToTopStableId,
+                    deletedMarkers: markers,
+                    blockedAuthors: blocked
                 )
                 let lastHeaderId = filteredEntries.last.flatMap { listMessageDateHeaderId(timestamp: $0.index.timestamp) } ?? 0
                 let processedView = ChatHistoryView(originalView: view, filteredEntries: filteredEntries, associatedData: associatedData, lastHeaderId: lastHeaderId, id: id, locationInput: update.2, ignoreMessagesInTimestampRange: update.3, ignoreMessageIds: update.4)
@@ -2664,13 +2739,15 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
     
     private func beginReadHistoryManagement() {
         let previousMaxIncomingMessageIndexByNamespace = Atomic<[MessageId.Namespace: MessageIndex]>(value: [:])
-        let readHistory = combineLatest(self.maxVisibleIncomingMessageIndex.get(), self.canReadHistory.get())
+        // Use the same permission for the visible index and live messages arriving at the bottom.
+        let canReadHistory = FermionSettings.shared.automaticReadPermission(self.canReadHistory.get())
+        let readHistory = combineLatest(self.maxVisibleIncomingMessageIndex.get(), canReadHistory)
         
         self.readHistoryDisposable.set((readHistory |> deliverOnMainQueue).startStrict(next: { [weak self] messageIndex, canRead in
             guard let strongSelf = self else {
                 return
             }
-            if !canRead {
+            if !canRead || FermionSettings.shared.suppressMessageReads {
                 return
             }
             
@@ -2698,7 +2775,7 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
         }).strict())
         
         self.canReadHistoryDisposable?.dispose()
-        self.canReadHistoryDisposable = (self.canReadHistory.get() |> deliverOnMainQueue).startStrict(next: { [weak self, weak context] value in
+        self.canReadHistoryDisposable = (canReadHistory |> deliverOnMainQueue).startStrict(next: { [weak self, weak context] value in
             if let strongSelf = self {
                 if strongSelf.canReadHistoryValue != value {
                     strongSelf.canReadHistoryValue = value
@@ -2728,9 +2805,10 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
         var didSetPresentationData = false
         self.presentationDataDisposable = (combineLatest(queue: .mainQueue(),
             updated |> debug_measureTimeToFirstEvent(label: "chatHistoryNode_beginPresentationDataManagement_updated"),
-            appConfiguration |> debug_measureTimeToFirstEvent(label: "chatHistoryNode_beginPresentationDataManagement_appConfiguration")
+            appConfiguration |> debug_measureTimeToFirstEvent(label: "chatHistoryNode_beginPresentationDataManagement_appConfiguration"),
+            FermionSettings.shared.signal(.customMonoFont)
         )
-        |> deliverOnMainQueue).startStrict(next: { [weak self] presentationData, appConfiguration in
+        |> deliverOnMainQueue).startStrict(next: { [weak self] presentationData, appConfiguration, codeFontSelection in
             if let strongSelf = self {
                 let previousTheme = strongSelf.currentPresentationData.theme
                 let previousStrings = strongSelf.currentPresentationData.strings
@@ -2739,11 +2817,11 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
                 
                 let animatedEmojiConfig = ChatHistoryAnimatedEmojiConfiguration.with(appConfiguration: appConfiguration)
                 
-                if !didSetPresentationData || previousTheme !== presentationData.theme || previousStrings !== presentationData.strings || previousWallpaper != presentationData.chatWallpaper || previousAnimatedEmojiScale != animatedEmojiConfig.scale {
+                if !didSetPresentationData || previousTheme !== presentationData.theme || previousStrings !== presentationData.strings || previousWallpaper != presentationData.chatWallpaper || previousAnimatedEmojiScale != animatedEmojiConfig.scale || strongSelf.currentPresentationData.codeFontSelection != codeFontSelection {
                     didSetPresentationData = true
                     
                     let themeData = ChatPresentationThemeData(theme: presentationData.theme, wallpaper: presentationData.chatWallpaper)
-                    let chatPresentationData = ChatPresentationData(theme: themeData, fontSize: presentationData.chatFontSize, strings: presentationData.strings, dateTimeFormat: presentationData.dateTimeFormat, nameDisplayOrder: presentationData.nameDisplayOrder, disableAnimations: true, largeEmoji: presentationData.largeEmoji, chatBubbleCorners: presentationData.chatBubbleCorners, animatedEmojiScale: animatedEmojiConfig.scale)
+                    let chatPresentationData = ChatPresentationData(theme: themeData, fontSize: presentationData.chatFontSize, strings: presentationData.strings, dateTimeFormat: presentationData.dateTimeFormat, nameDisplayOrder: presentationData.nameDisplayOrder, disableAnimations: true, largeEmoji: presentationData.largeEmoji, chatBubbleCorners: presentationData.chatBubbleCorners, animatedEmojiScale: animatedEmojiConfig.scale, codeFontSelection: codeFontSelection)
                     
                     strongSelf.currentPresentationData = chatPresentationData
                     
@@ -3498,7 +3576,7 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
             if !messageIdsWithViewCount.isEmpty {
                 self.messageProcessingManager.add(messageIdsWithViewCount.map { MessageAndThreadId(messageId: $0, threadId: nil) })
             }
-            if !messageIdsWithLiveLocation.isEmpty {
+            if !messageIdsWithLiveLocation.isEmpty && !FermionSettings.shared.suppressMessageReads {
                 self.seenLiveLocationProcessingManager.add(messageIdsWithLiveLocation.map { MessageAndThreadId(messageId: $0, threadId: nil) })
             }
             if !messageIdsWithUnsupportedMedia.isEmpty {
@@ -3510,10 +3588,10 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
             if !messageIdsWithRefreshStories.isEmpty {
                 self.refreshStoriesProcessingManager.add(messageIdsWithRefreshStories.map { MessageAndThreadId(messageId: $0, threadId: nil) })
             }
-            if !messageIdsWithUnseenPersonalMention.isEmpty {
+            if !messageIdsWithUnseenPersonalMention.isEmpty && !FermionSettings.shared.suppressMessageReads {
                 self.messageMentionProcessingManager.add(messageIdsWithUnseenPersonalMention.map { MessageAndThreadId(messageId: $0, threadId: nil) })
             }
-            if !messageIdsWithUnseenReactions.isEmpty {
+            if !messageIdsWithUnseenReactions.isEmpty && !FermionSettings.shared.suppressMessageReads {
                 self.unseenReactionsProcessingManager.add(messageIdsWithUnseenReactions.map { MessageAndThreadId(messageId: $0, threadId: nil) })
                 
                 if self.canReadHistoryValue && !self.context.sharedContext.immediateExperimentalUISettings.skipReadHistory {
@@ -3920,6 +3998,73 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
         }
     }
     
+    func fermionMessageShotItems(messages: [Message], readIds: Set<MessageId>, threadReadThrough: MessageId?) -> [ChatMessageItemImpl] {
+        guard let historyView = self.historyView else { return [] }
+        // Both the item's selection and the interaction's selectionState drive layout.
+        // A live interaction also supplies portals that cannot be rasterized offscreen.
+        let interaction = SharedAccountContextImpl.makeChatPreviewInteraction(context: self.context, backgroundNode: nil)
+        interaction.expandedTranslationMessageStableIds = self.controllerInteraction.expandedTranslationMessageStableIds
+        interaction.summarizedMessageIds = self.controllerInteraction.summarizedMessageIds
+        let ids = Set(messages.map(\.id))
+        var cached: [MessageId: (ChatPresentationData, Bool, EngineMessageHistoryEntryLocation?, ChatMessageEntryAttributes)] = [:]
+        for entry in historyView.filteredEntries {
+            switch entry {
+            case let .MessageEntry(message, presentation, read, location, _, attributes) where ids.contains(message.id):
+                cached[message.id] = (presentation, read, location, attributes)
+            case let .MessageGroupEntry(_, entries, presentation):
+                for (message, read, _, attributes, location) in entries where ids.contains(message.id) {
+                    cached[message.id] = (presentation, read, location, attributes)
+                }
+            default:
+                break
+            }
+        }
+
+        func isRead(_ message: Message) -> Bool {
+            if let cached = cached[message.id] {
+                return cached.1
+            }
+            if let threadReadThrough, threadReadThrough.peerId == message.id.peerId, threadReadThrough.namespace == message.id.namespace {
+                return message.id <= threadReadThrough
+            }
+            return readIds.contains(message.id)
+        }
+
+        // Rebuild albums from the eligible selection only, including items outside the loaded window.
+        var groups: [[Message]] = []
+        for message in messages {
+            if let key = message.groupingKey, let last = groups.last?.last, last.groupingKey == key,
+               last.id.peerId == message.id.peerId {
+                groups[groups.count - 1].append(message)
+            } else {
+                groups.append([message])
+            }
+        }
+        return groups.map { messages in
+            let first = messages[0]
+            let data = cached[first.id]
+            let content: ChatMessageItemContent
+            if messages.count == 1 {
+                content = .message(message: first, read: isRead(first), selection: .none,
+                                   attributes: data?.3 ?? ChatMessageEntryAttributes(), location: data?.2)
+            } else {
+                content = .group(messages: messages.map { message in
+                    let info = cached[message.id]
+                    return (message, isRead(message), .none, info?.3 ?? ChatMessageEntryAttributes(), info?.2)
+                })
+            }
+            return ChatMessageItemImpl(
+                presentationData: data?.0 ?? self.currentPresentationData,
+                context: self.context,
+                chatLocation: self.chatLocation,
+                associatedData: historyView.associatedData,
+                controllerInteraction: interaction,
+                content: content,
+                disableDate: true
+            )
+        }
+    }
+
     public func latestMessageInCurrentHistoryView() -> EngineMessage? {
         if let historyView = self.historyView {
             if historyView.originalView.laterId == nil, let firstEntry = historyView.filteredEntries.last {

@@ -2,6 +2,14 @@ http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_
 
 http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 
+http_archive(
+    name = "fermion_libxray",
+    urls = ["https://github.com/XTLS/libXray/releases/download/v26.12.22/libxray-apple-cgo.zip"],
+    sha256 = "ad08b4efd2f47db48256fb65e0efa2d5b70ebfe6072cfc0f5273320d760c5de2",
+    strip_prefix = "libxray-apple-cgo",
+    build_file = "//third-party/fermion-libxray:libxray.BUILD.bazel",
+)
+
 _WASI_SDK_BUILD = """
 exports_files(["bin/clang++"])
 filegroup(

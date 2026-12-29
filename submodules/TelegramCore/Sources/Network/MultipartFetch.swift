@@ -585,7 +585,9 @@ private final class MultipartFetchManager {
                 self.parallelParts = 4 * 4
             } else {
                 self.defaultPartSize = 512 * 1024
-                self.parallelParts = 8
+                let canBoost = !useMainConnection && encryptionKey == nil && size >= 10 * 1024 * 1024
+                    && FermionSettings.shared.value(.networkSpeedBoost)
+                self.parallelParts = canBoost ? 12 : 8
             }
         } else {
             self.parallelParts = 1

@@ -4597,6 +4597,9 @@ func replayFinalState(
             case let .DeleteEphemeralMessages(peerId, ids):
                 deleteEphemeralMessages(transaction: transaction, peerId: peerId, ids: ids)
             case let .DeleteMessagesWithGlobalIds(ids):
+                if FermionSettings.shared.value(.saveDeletedHistory) {
+                    FermionHistoryStore.shared.captureDeletions(account: accountPeerId, ids: transaction.messageIdsForGlobalIds(ids), lookup: transaction.getMessage)
+                }
                 var resourceIds: [MediaResourceId] = []
                 transaction.deleteMessagesWithGlobalIds(ids, forEachMedia: { media in
                     addMessageMediaResourceIdsToRemove(media: media, resourceIds: &resourceIds)
@@ -4606,6 +4609,9 @@ func replayFinalState(
                 }
                 deletedMessageIds.append(contentsOf: ids.map { .global($0) })
             case let .DeleteMessages(ids):
+                if FermionSettings.shared.value(.saveDeletedHistory) {
+                    FermionHistoryStore.shared.captureDeletions(account: accountPeerId, ids: ids, lookup: transaction.getMessage)
+                }
                 _internal_deleteMessages(transaction: transaction, mediaBox: mediaBox, ids: ids, manualAddMessageThreadStatsDifference: { id, add, remove in
                     addMessageThreadStatsDifference(threadKey: id, remove: remove, addedMessagePeer: nil, addedMessageId: nil, isOutgoing: false)
                 })
@@ -4645,6 +4651,7 @@ func replayFinalState(
             case let .EditMessage(id, message):
                 var generatedEvent: (reactionAuthor: Peer, reaction: MessageReaction.Reaction, message: Message, timestamp: Int32)?
                 transaction.updateMessage(id, update: { previousMessage in
+                    FermionHistoryStore.shared.captureEdit(account: accountPeerId, old: previousMessage, new: message)
                     var updatedFlags = message.flags
                     var updatedLocalTags = message.localTags
                     var updatedAttributes = message.attributes
@@ -6044,9 +6051,7 @@ func replayFinalState(
             return $0.0 < $1.0
         }).map({ $0.1 })
         for file in stickerFiles {
-            if let entry = CodableEntry(RecentMediaItem(file)) {
-                transaction.addOrMoveToFirstPositionOrderedItemListItem(collectionId: Namespaces.OrderedItemList.CloudRecentStickers, item: OrderedItemListEntry(id: RecentMediaItemId(file.fileId).rawValue, contents: entry), removeTailIfCountExceeds: 20)
-            }
+            updateRecentStickerLists(transaction: transaction, file: file)
         }
     }
     
